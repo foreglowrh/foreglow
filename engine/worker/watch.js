@@ -56,14 +56,18 @@ export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', prop
 const TICKER = /^\$?[A-Za-z0-9_-]{1,24}$/;
 const inRegistry = (s) => !!s.token_kind && s.token_kind !== 'watched';
 const shown = (s) => !s.symbol || inRegistry(s) || TICKER.test(s.symbol);
+const outside = (s) => !!s.unverified || s.token_kind === 'watched' || (s.kind === 'proposed' && !!s.symbol && !inRegistry(s));
 /** The token's name in a message, marked when the token is not in the registry. */
-export const tokenLabel = (s) => (shown(s) ? s.symbol ?? 'Robinhood Chain' : 'A token') + (s.unverified || s.token_kind === 'watched' ? ' (not in the registry)' : '');
-/** The note in a message. A pull request's title is left out; a ticker that is not shown is taken out of our own words. */
+export const tokenLabel = (s) => (shown(s) ? s.symbol ?? 'Robinhood Chain' : 'A token') + (outside(s) ? ' (not in the registry)' : '');
+/** The note in a message. A pull request's title is left out; in a lock note a ticker
+ *  that is not shown is cut out at its one known place, just before the address, so it cannot blank out our own words. */
 export function noteText(s) {
   if (s.kind === 'proposed') return 'A pull request names this token. Read it at the source.';
-  let n = String(s.note ?? '');
-  if (!inRegistry(s)) for (const x of [s.name, shown(s) ? null : s.symbol]) if (x) n = n.replaceAll(x, 'a token');
-  return n;
+  const n = String(s.note ?? '');
+  if (shown(s)) return n;
+  const m = s.kind === 'lock' && /^(HoodLock (?:lock|burn|vesting) #\d+: [\d,.]+ ).*( \(0x[0-9a-f]{4}…[0-9a-f]{4}\) (?:locked until|sent to|vesting from) [^()]*)$/s.exec(n);
+  if (m) return `${m[1]}of a token${m[2]}`;
+  return n.includes(s.symbol) ? 'Read it at the source.' : n;
 }
 export const line = (s, safe = (x) => x) => `${LABEL[s.kind] ?? s.kind} · ${safe(tokenLabel(s))} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${safe(noteText(s))} · ${s.source_url}`;
 const forDiscord = (x) => x.replace(/[\\*_~`|>#[\]()<]/g, '\\$&');

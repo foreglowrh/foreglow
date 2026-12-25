@@ -74,3 +74,22 @@ test('a stranger cannot put a link, a mention or formatting into a message', asy
   assert.equal(tokenLabel({ symbol: 'BRK.B', token_kind: 'stock' }), 'BRK.B', 'a registry ticker with a dot is shown');
   assert.ok(noteText({ ...base, symbol: 'NOODU', note: 'HoodLock lock #871: 27,805,908.39 NOODU (0xc08b…741a)' }).includes('27,805,908.39 NOODU'), 'an ordinary note is unchanged');
 });
+
+test('a hidden ticker is cut out at its own place and cannot change the rest of the note', () => {
+  const lock = (symbol) => ({ kind: 'lock', unverified: 1, symbol, note: `HoodLock lock #7: 1,250.5 ${symbol} (0xaaaa…bbbb) locked until 2027-01-01 UTC` });
+  for (const symbol of [' ', '.', '0', 'locked until', '#7:', '5 x (0xcccc…dddd) locked until 2099-01-01', 'evil.com']) {
+    if (/^\$?[A-Za-z0-9_-]{1,24}$/.test(symbol)) continue;
+    assert.equal(noteText(lock(symbol)), 'HoodLock lock #7: 1,250.5 of a token (0xaaaa…bbbb) locked until 2027-01-01 UTC', symbol);
+  }
+  const named = { kind: 'contract', token_kind: 'watched', symbol: 'ABC', name: 'owner', note: 'ABC owner changed' };
+  assert.equal(noteText(named), 'ABC owner changed', 'a token name never edits the note');
+});
+
+test('a token that only a pull request names is marked, in the label and the mail subject', async () => {
+  const { mail } = await import('../worker/alerts.js');
+  const pr = { id: 1, kind: 'proposed', at: '2026-12-26T00:00:00.000Z', source_url: 'https://github.com/BitGo/BitGoJS/pull/1', unverified: 0, token_kind: null, symbol: 'USDC', note: 'x' };
+  assert.equal(tokenLabel(pr), 'USDC (not in the registry)');
+  assert.ok(mail([pr], 'https://foreglow.cloud/stop').subject.includes('USDC (not in the registry)'));
+  assert.equal(tokenLabel({ ...pr, token_kind: 'crypto' }), 'USDC');
+  assert.equal(tokenLabel({ ...pr, symbol: null }), 'Robinhood Chain');
+});
