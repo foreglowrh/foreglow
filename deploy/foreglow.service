@@ -1,0 +1,23 @@
+[Unit]
+Description=Foreglow (public signs of Robinhood Chain tokens)
+After=network-online.target
+
+[Service]
+User=foreglow
+Group=foreglow
+WorkingDirectory=/opt/foreglow
+Environment=NODE_ENV=production HOST=127.0.0.1 PORT=3560 TRUST_PROXY=1 DATA_DIR=/var/lib/foreglow SITE_URL=https://foreglow.cloud
+EnvironmentFile=-/etc/foreglow/foreglow.env
+ExecStart=/usr/bin/node --no-warnings --max-old-space-size=160 server/index.mjs
+Restart=always
+RestartSec=5
+MemoryMax=320M
+CPUQuota=60%
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/foreglow
+
+[Install]
+WantedBy=multi-user.target
