@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { checkUrl, filters, matches, payload, hmac, tokenLabel } from '../worker/watch.js';
+import { checkUrl, filters, matches, payload, hmac, tokenLabel, noteText } from '../worker/watch.js';
 
 test('checkUrl accepts public https hosts only', () => {
   assert.equal(checkUrl('https://hooks.example.org/a?b=1'), 'https://hooks.example.org/a?b=1');
@@ -56,4 +56,19 @@ test('no message prints a ticker without the registry mark', async () => {
   assert.equal(tokenLabel({ symbol: 'CASHCAT', unverified: 0 }), 'CASHCAT');
   const { readFileSync } = await import('node:fs');
   assert.ok(!/s\.symbol \?\?/.test(readFileSync(new URL('../worker/alerts.js', import.meta.url), 'utf8')), 'alerts go through tokenLabel');
+});
+
+test('a stranger cannot put a link, a mention or formatting into a message', async () => {
+  const { telegramText, mail } = await import('../worker/alerts.js');
+  const base = { id: 1, kind: 'lock', at: '2026-12-26T00:00:00.000Z', source_url: 'https://hoodlock.tech/proof/lock/1', unverified: 1 };
+  for (const symbol of ['@everyone', 'claim-now.xyz', 't.me/drain', '<!channel>', '[x](https://a.co)', '<https://a.co|hi>', 'https://a.co']) {
+    const signs = [{ ...base, symbol, note: `HoodLock lock #1: 5 ${symbol} (0xaaaa…bbbb) locked until 2027-01-01 UTC` }];
+    const d = payload('https://discord.com/api/webhooks/1/a', signs), m = mail(signs, 'https://foreglow.cloud/stop');
+    assert.deepEqual(d.allowed_mentions, { parse: [] });
+    for (const out of [d.content, payload('https://hooks.slack.com/services/a', signs).text, telegramText(signs), m.subject, m.text, m.html]) assert.ok(!out.includes(symbol), `${symbol} in ${out.slice(0, 200)}`);
+  }
+  const pr = { ...base, kind: 'proposed', unverified: 0, symbol: 'CASHCAT', note: 'PR: <!here> get it at https://evil.example @everyone *now*' };
+  assert.ok(!/evil\.example|@everyone|:\/\/evil/.test(noteText(pr)));
+  assert.ok(!payload('https://hooks.slack.com/services/a', [pr]).text.includes('<!here>'));
+  assert.ok(noteText({ ...base, symbol: 'NOODU', note: 'HoodLock lock #871: 27,805,908.39 NOODU (0xc08b…741a)' }).includes('27,805,908.39 NOODU'), 'an ordinary note is unchanged');
 });

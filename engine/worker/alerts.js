@@ -4,7 +4,7 @@
 // Email: the address gets one confirmation message; nothing else is sent until its button is pressed.
 // Both then get a test sign, and after each 15-minute read the new signs that match, each with its source link.
 // Removing an alert, /stop in the chat, or the unsubscribe link deletes the row with the chat id or address.
-import { filters, matches, used, LABEL, tokenLabel } from './watch.js';
+import { filters, matches, used, LABEL, tokenLabel, noteText } from './watch.js';
 
 const SITE = 'https://foreglow.cloud';
 const CODE_MINUTES = { telegram: 15, email: 24 * 60 };
@@ -47,8 +47,8 @@ const FOOT = 'A sign is a public record, not a prediction.';
 
 export function telegramText(signs, { test = false } = {}) {
   const head = test ? 'Test sign. This is how an alert looks.' : `${signs.length} new sign${signs.length > 1 ? 's' : ''}`;
-  const rows = signs.slice(0, SHOW).map((s) => `${LABEL[s.kind] ?? s.kind} · ${tokenLabel(s)}\n${when(s.at)}${s.note ? `\n${String(s.note).slice(0, 180)}` : ''}\n${s.source_url}`);
-  const more = signs.length > SHOW ? `\n\n${signs.length - SHOW} more: ${SITE}/#signs` : '';
+  const rows = signs.slice(0, SHOW).map((s) => `${LABEL[s.kind] ?? s.kind} · ${tokenLabel(s)}\n${when(s.at)}${s.note ? `\n${noteText(s).slice(0, 180)}` : ''}\n${s.source_url}`);
+  const more = signs.length > SHOW ? `\n\n${signs.length - SHOW} more: ${SITE}/signs` : '';
   return `${head}\n\n${rows.join('\n\n')}${more}\n\n${FOOT}`.slice(0, 4000);
 }
 
@@ -61,9 +61,9 @@ export function mail(signs, stopUrl, { test = false } = {}) {
   const subject = (test ? `Test sign: ${names || 'Robinhood Chain'}` : `${signs.length} new sign${signs.length > 1 ? 's' : ''}: ${names || 'Robinhood Chain'}`).replace(/[\r\n]+/g, ' ');
   const rows = signs.slice(0, SHOW);
   const rest = signs.length - rows.length;
-  const text = `${test ? 'Test sign. This is how an alert looks.\n\n' : ''}${rows.map((s) => `${LABEL[s.kind] ?? s.kind} · ${tokenLabel(s)}\n${when(s.at)}\n${s.note ?? ''}\nSource: ${s.source_url}`).join('\n\n')}${rest > 0 ? `\n\n${rest} more: ${SITE}/#signs` : ''}\n\n${FOOT}\nStop these emails: ${stopUrl}`;
+  const text = `${test ? 'Test sign. This is how an alert looks.\n\n' : ''}${rows.map((s) => `${LABEL[s.kind] ?? s.kind} · ${tokenLabel(s)}\n${when(s.at)}\n${noteText(s)}\nSource: ${s.source_url}`).join('\n\n')}${rest > 0 ? `\n\n${rest} more: ${SITE}/signs` : ''}\n\n${FOOT}\nStop these emails: ${stopUrl}`;
   const html = mailShell(
-    `${test ? '<p style="margin:0 0 18px">Test sign. This is how an alert looks.</p>' : ''}${rows.map((s) => `<div style="margin:0 0 20px"><p style="margin:0;font-size:19px">${esc(LABEL[s.kind] ?? s.kind)} · ${esc(tokenLabel(s))}</p><p style="margin:2px 0;font-size:13px;color:#5b5f64">${esc(when(s.at))}</p>${s.note ? `<p style="margin:4px 0">${esc(s.note)}</p>` : ''}<p style="margin:4px 0"><a href="${esc(httpsOnly(s.source_url))}" style="color:#0b5c74">Open the source</a></p></div>`).join('')}${rest > 0 ? `<p><a href="${SITE}/#signs" style="color:#0b5c74">${rest} more on the board</a></p>` : ''}`,
+    `${test ? '<p style="margin:0 0 18px">Test sign. This is how an alert looks.</p>' : ''}${rows.map((s) => `<div style="margin:0 0 20px"><p style="margin:0;font-size:19px">${esc(LABEL[s.kind] ?? s.kind)} · ${esc(tokenLabel(s))}</p><p style="margin:2px 0;font-size:13px;color:#5b5f64">${esc(when(s.at))}</p>${s.note ? `<p style="margin:4px 0">${esc(noteText(s))}</p>` : ''}<p style="margin:4px 0"><a href="${esc(httpsOnly(s.source_url))}" style="color:#0b5c74">Open the source</a></p></div>`).join('')}${rest > 0 ? `<p><a href="${SITE}/signs" style="color:#0b5c74">${rest} more on the board</a></p>` : ''}`,
     `${FOOT}<br>You set this alert on foreglow.cloud. <a href="${esc(stopUrl)}" style="color:#5b5f64">Stop these emails</a>`);
   return { subject, text, html };
 }

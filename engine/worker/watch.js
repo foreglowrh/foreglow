@@ -50,16 +50,29 @@ export function matches(w, s) {
 }
 
 export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', proposed: 'BitGo pull request', oracle: 'Oracle feed', listing: 'App listing', contract: 'Contract change', trading_contract: 'Trading contract', lock: 'HoodLock', check: 'Enclaus check' };
-// Every message names a token through this, so a ticker its maker chose is always marked.
-export const tokenLabel = (s) => `${s.symbol ?? 'Robinhood Chain'}${s.unverified ? ' (not in the registry)' : ''}`;
-export const line = (s) => `${LABEL[s.kind] ?? s.kind} · ${tokenLabel(s)} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${s.note ?? ''} · ${s.source_url}`;
+// Two texts come from strangers: the ticker of a token outside the registry, and the title of a pull request, which anyone
+// can open. In a message they must stay plain words: no link, no mention, no formatting.
+const TICKER = /^\$?[A-Za-z0-9_-]{1,24}$/;
+const plainTicker = (s) => !s.unverified || TICKER.test(s.symbol ?? '');
+/** The token's name in a message. A ticker its maker chose is always marked, and shown only if it is a plain ticker. */
+export const tokenLabel = (s) => (plainTicker(s) ? s.symbol ?? 'Robinhood Chain' : 'A token') + (s.unverified ? ' (not in the registry)' : '');
+/** The note in a message, with nothing in it that a chat or mail app turns into a link or a mention. */
+export function noteText(s) {
+  let n = String(s.note ?? '');
+  if (!s.unverified && s.kind !== 'proposed') return n;
+  if (!plainTicker(s) && s.symbol) n = n.replaceAll(s.symbol, 'a token');
+  return n.replace(/:\/\//g, ': ').replace(/\.(?=[A-Za-z])/g, '[.]').replace(/@/g, '(at)');
+}
+export const line = (s, safe = (x) => x) => `${LABEL[s.kind] ?? s.kind} · ${safe(tokenLabel(s))} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${safe(noteText(s))} · ${s.source_url}`;
+const forDiscord = (x) => x.replace(/[\\*_~`|>#[\]()<]/g, '\\$&');
+const forSlack = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Body for one delivery, shaped for the receiving host. */
 export function payload(url, signs) {
   const h = new URL(url).hostname;
-  const text = `Foreglow: ${signs.length} new sign${signs.length > 1 ? 's' : ''}. A sign is a public record, not a prediction.\n${signs.map(line).join('\n')}`.slice(0, 1900);
-  if (h === 'discord.com' || h === 'discordapp.com') return { content: text };
-  if (h === 'hooks.slack.com') return { text };
+  const text = (safe) => `Foreglow: ${signs.length} new sign${signs.length > 1 ? 's' : ''}. A sign is a public record, not a prediction.\n${signs.map((s) => line(s, safe)).join('\n')}`.slice(0, 1900);
+  if (h === 'discord.com' || h === 'discordapp.com') return { content: text(forDiscord), allowed_mentions: { parse: [] } };
+  if (h === 'hooks.slack.com') return { text: text(forSlack) };
   return { type: 'foreglow.signs', sent_at: new Date().toISOString(), signs };
 }
 
