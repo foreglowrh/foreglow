@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { checkUrl, filters, matches, payload, hmac } from '../worker/watch.js';
+import { checkUrl, filters, matches, payload, hmac, tokenLabel } from '../worker/watch.js';
 
 test('checkUrl accepts public https hosts only', () => {
   assert.equal(checkUrl('https://hooks.example.org/a?b=1'), 'https://hooks.example.org/a?b=1');
@@ -49,4 +49,11 @@ test('a lock of a copycat token does not reach people who watch the real ticker'
   assert.ok(!matches({ symbols: '["CASHCAT"]', kinds: '[]' }, fake));
   assert.ok(matches({ symbols: '["CASHCAT"]', kinds: '[]' }, { ...fake, unverified: 0 }));
   assert.ok(matches({ symbols: '[]', kinds: '["lock"]' }, fake), 'people who watch all locks still get it');
+});
+
+test('no message prints a ticker without the registry mark', async () => {
+  assert.equal(tokenLabel({ symbol: 'CASHCAT', unverified: 1 }), 'CASHCAT (not in the registry)');
+  assert.equal(tokenLabel({ symbol: 'CASHCAT', unverified: 0 }), 'CASHCAT');
+  const { readFileSync } = await import('node:fs');
+  assert.ok(!/s\.symbol \?\?/.test(readFileSync(new URL('../worker/alerts.js', import.meta.url), 'utf8')), 'alerts go through tokenLabel');
 });

@@ -467,7 +467,7 @@ export function cupState(cup, now) {
 /** rows: true first seals with judged_at (time of the true verdict) and address, oldest judgment first. */
 export function cupPlaces(cup, rows, paid = {}, now = new Date().toISOString(), claims = {}) {
   const places = [];
-  const seen = new Set(), taken = new Set(); // one place per account, one per record
+  const seen = new Set(), taken = new Set(); // one place per account and per find; a merge call and a registry seal are separate finds by rule
   const sorted = [...rows].sort((a, b) => a.judged_at.localeCompare(b.judged_at) || a.sealed_at.localeCompare(b.sealed_at));
   for (const s of sorted) {
     if (places.length >= cup.prizes.length) break;
