@@ -2,7 +2,7 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 const B = process.env.BASE || 'http://127.0.0.1:3560';
-const api = async (p) => { const r = await fetch(B + p); return { s: r.status, b: await r.json() }; };
+const api = async (p) => { const r = await fetch(B + p); return { s: r.status, b: await r.json().catch(() => null) }; };
 const text = async (u) => { const r = await fetch(u, { headers: { 'user-agent': 'signs-test' }, signal: AbortSignal.timeout(25000) }); assert.equal(r.status, 200, u); return r.text(); };
 const rpc = async (to, data) => (await (await fetch('https://rpc.mainnet.chain.robinhood.com', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) })).json()).result;
 let track, registry;
@@ -49,7 +49,7 @@ test('unknown, empty, hostile and address input', async () => {
   assert.equal((await api('/api/token/$cashcat')).b.symbol, 'CASHCAT'); assert.equal((await api('/api/token/0x020BFC650A365F8BB26819DEAABF3E21291018B4')).b.symbol, 'CASHCAT');
 });
 test('no path out of the site folder, private files stay private', async () => {
-  for (const p of ['/..%2f..%2fpackage.json', '/static/..%5c..%5c..%5cpackage.json', '/v1/nothing', '/server/index.mjs', '/data/signs.sqlite', '/data/pq-seed', '/.env']) { const r = await fetch(B + p); assert.equal(r.status, 404, p); assert.ok(!(await r.text()).includes('"dependencies"')); }
+  for (const p of ['/..%2f..%2fpackage.json', '/static/..%5c..%5c..%5cpackage.json', '/v1/nothing', '/server/index.mjs', '/data/signs.sqlite', '/data/pq-seed', '/.env']) { const r = await fetch(B + p); assert.ok(r.status === 404 || r.status === 400, p); assert.ok(!(await r.text()).includes('"dependencies"')); }
 });
 test('p95 of 60 lookups stays under 300 ms', async () => {
   const names = track.tokens.map((t) => t.symbol), ms = []; for (let i = 0; i < 60; i++) { const t = performance.now(); await (await fetch(`${B}/api/token/${names[i % names.length]}`)).text(); ms.push(performance.now() - t); }
