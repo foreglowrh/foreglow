@@ -67,8 +67,10 @@ test('a stranger cannot put a link, a mention or formatting into a message', asy
     assert.deepEqual(d.allowed_mentions, { parse: [] });
     for (const out of [d.content, payload('https://hooks.slack.com/services/a', signs).text, telegramText(signs), m.subject, m.text, m.html]) assert.ok(!out.includes(symbol), `${symbol} in ${out.slice(0, 200)}`);
   }
-  const pr = { ...base, kind: 'proposed', unverified: 0, symbol: 'CASHCAT', note: 'PR: <!here> get it at https://evil.example @everyone *now*' };
-  assert.ok(!/evil\.example|@everyone|:\/\/evil/.test(noteText(pr)));
-  assert.ok(!payload('https://hooks.slack.com/services/a', [pr]).text.includes('<!here>'));
+  const title = 'PR <!here> get it at https://evil.example or evil.рф or 1.2.3.4/x or evil。com @everyone *now*';
+  const pr = { ...base, kind: 'proposed', unverified: 0, symbol: 'CLAIM.XYZ', note: title };
+  const watched = { ...base, kind: 'contract', unverified: 0, token_kind: 'watched', symbol: 'CLAIM.XYZ', name: 'evil.рф', note: 'CLAIM.XYZ evil.рф: owner changed' };
+  for (const x of [pr, watched]) for (const out of [payload('https://discord.com/api/webhooks/1/a', [x]).content, payload('https://hooks.slack.com/services/a', [x]).text, telegramText([x]), mail([x], 'https://foreglow.cloud/stop').text, mail([x], 'https://foreglow.cloud/stop').subject]) for (const bad of ['CLAIM.XYZ', 'evil', '1.2.3.4', '@everyone', '<!here>']) assert.ok(!out.includes(bad), `${bad} in ${out}`);
+  assert.equal(tokenLabel({ symbol: 'BRK.B', token_kind: 'stock' }), 'BRK.B', 'a registry ticker with a dot is shown');
   assert.ok(noteText({ ...base, symbol: 'NOODU', note: 'HoodLock lock #871: 27,805,908.39 NOODU (0xc08b…741a)' }).includes('27,805,908.39 NOODU'), 'an ordinary note is unchanged');
 });

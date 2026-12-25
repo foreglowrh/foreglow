@@ -50,18 +50,20 @@ export function matches(w, s) {
 }
 
 export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', proposed: 'BitGo pull request', oracle: 'Oracle feed', listing: 'App listing', contract: 'Contract change', trading_contract: 'Trading contract', lock: 'HoodLock', check: 'Enclaus check' };
-// Two texts come from strangers: the ticker of a token outside the registry, and the title of a pull request, which anyone
-// can open. In a message they must stay plain words: no link, no mention, no formatting.
+// Text from strangers reaches signs in three ways: the ticker and name of a token outside the registry, the ticker of
+// one someone asked us to watch, and a pull request, which anyone can open. Messages show none of it as written.
+// Only a token in BitGo's registry is trusted by name; any other ticker is shown only if it is letters, digits, _ or -.
 const TICKER = /^\$?[A-Za-z0-9_-]{1,24}$/;
-const plainTicker = (s) => !s.unverified || TICKER.test(s.symbol ?? '');
-/** The token's name in a message. A ticker its maker chose is always marked, and shown only if it is a plain ticker. */
-export const tokenLabel = (s) => (plainTicker(s) ? s.symbol ?? 'Robinhood Chain' : 'A token') + (s.unverified ? ' (not in the registry)' : '');
-/** The note in a message, with nothing in it that a chat or mail app turns into a link or a mention. */
+const inRegistry = (s) => !!s.token_kind && s.token_kind !== 'watched';
+const shown = (s) => !s.symbol || inRegistry(s) || TICKER.test(s.symbol);
+/** The token's name in a message, marked when the token is not in the registry. */
+export const tokenLabel = (s) => (shown(s) ? s.symbol ?? 'Robinhood Chain' : 'A token') + (s.unverified || s.token_kind === 'watched' ? ' (not in the registry)' : '');
+/** The note in a message. A pull request's title is left out; a ticker that is not shown is taken out of our own words. */
 export function noteText(s) {
+  if (s.kind === 'proposed') return 'A pull request names this token. Read it at the source.';
   let n = String(s.note ?? '');
-  if (!s.unverified && s.kind !== 'proposed') return n;
-  if (!plainTicker(s) && s.symbol) n = n.replaceAll(s.symbol, 'a token');
-  return n.replace(/:\/\//g, ': ').replace(/\.(?=[A-Za-z])/g, '[.]').replace(/@/g, '(at)');
+  if (!inRegistry(s)) for (const x of [s.name, shown(s) ? null : s.symbol]) if (x) n = n.replaceAll(x, 'a token');
+  return n;
 }
 export const line = (s, safe = (x) => x) => `${LABEL[s.kind] ?? s.kind} · ${safe(tokenLabel(s))} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${safe(noteText(s))} · ${s.source_url}`;
 const forDiscord = (x) => x.replace(/[\\*_~`|>#[\]()<]/g, '\\$&');
