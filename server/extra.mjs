@@ -220,7 +220,7 @@ export async function home(db, now = Date.now()) {
   const t = await track(db, now);
   const from = new Date(Math.floor(now / DAY) * DAY - 28 * DAY).toISOString();
   const [latest, perDay, poll, top, un] = await Promise.all([
-    db.prepare(`SELECT s.id, s.kind, s.at, s.note, s.source_url, COALESCE(k.symbol, NULLIF(s.ticker, ''), UPPER(SUBSTR(s.token_key, 9))) AS symbol FROM signs s LEFT JOIN tokens k ON k.key = s.token_key WHERE s.baseline = 0 ORDER BY s.at DESC, s.id DESC LIMIT 1`).first(),
+    db.prepare(`SELECT s.id, s.kind, s.at, s.note, s.source_url, CASE WHEN s.kind = 'lock' AND COALESCE(s.token_key, '') = '' THEN 1 ELSE 0 END AS unverified, COALESCE(k.symbol, NULLIF(s.ticker, ''), UPPER(SUBSTR(s.token_key, 9))) AS symbol FROM signs s LEFT JOIN tokens k ON k.key = s.token_key WHERE s.baseline = 0 ORDER BY s.at DESC, s.id DESC LIMIT 1`).first(),
     db.prepare('SELECT substr(at, 1, 10) AS day, COUNT(*) AS n FROM signs WHERE baseline = 0 AND at >= ? GROUP BY day').bind(from).all(),
     getMeta(db, 'last_poll'),
     db.prepare('SELECT MAX(id) AS id, COUNT(*) AS n FROM signs WHERE baseline = 0').first(),

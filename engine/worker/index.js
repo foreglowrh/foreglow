@@ -34,7 +34,8 @@ const json = (data, status = 200, maxAge = 30) =>
 const SIGN_SELECT = `
   SELECT s.id, s.kind, s.at, s.source_url, s.ref, s.note,
          COALESCE(t.symbol, w.symbol, NULLIF(s.ticker, ''), NULLIF(UPPER(SUBSTR(s.token_key, 9)), '')) AS symbol, COALESCE(t.name, w.name) AS name,
-         COALESCE(t.kind, CASE WHEN w.key IS NOT NULL THEN 'watched' END) AS token_kind, COALESCE(t.address, w.address) AS address
+         COALESCE(t.kind, CASE WHEN w.key IS NOT NULL THEN 'watched' END) AS token_kind, COALESCE(t.address, w.address) AS address,
+         CASE WHEN s.kind = 'lock' AND COALESCE(s.token_key, '') = '' THEN 1 ELSE 0 END AS unverified
   FROM signs s LEFT JOIN tokens t ON t.key = s.token_key LEFT JOIN watched w ON w.key = s.token_key`;
 
 // Signs after an id, oldest first (deliveries), and the newest ones (test alerts).

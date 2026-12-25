@@ -88,6 +88,10 @@ export function judgeMerge(pr, files, sealedAt) {
 
 // GitHub answers /repos/BitGo/BitGoJS/commits/{sha} for commits that exist only in someone's fork. Comparing the
 // commit with master settles it: master is "ahead" of, or "identical" to, every commit it contains.
+// "First" is worked out again for every true seal of a record in the same transaction that writes a verdict: earliest
+// time wins, and of two in the same millisecond the one stored first. So a record never has two.
+const setFirst = (db, ref) => db.prepare("UPDATE seals SET first = CASE WHEN rowid = (SELECT rowid FROM seals WHERE ref = ?1 AND status = 'true' ORDER BY sealed_at, rowid LIMIT 1) THEN 1 ELSE 0 END WHERE ref = ?1").bind(ref);
+
 export const onMaster = (cmp) => cmp?.status === 'ahead' || cmp?.status === 'identical';
 
 /** Registry keys in the list after a commit that were not there before it. Renames and corrections add none. */
@@ -127,8 +131,15 @@ async function check(kind, proof, env, sealedAt) {
     const j = await r.json();
     const files = proof.type === 'commit' ? j.files || [] : j;
     const hit = files.some((f) => f.filename === PATH);
-    const ref = proof.type === 'commit' ? `commit:${j.sha}` : `pull:${proof.id}`;
+    const ref = proof.type === 'commit' ? `commit:${j.sha}` : `pull:${Number(proof.id)}`;
     let adds = null;
+    if (hit && proof.type === 'pull') {
+      const p = await fetchRetry(`https://api.github.com/repos/${REPO}/pulls/${proof.id}`, { headers: gh }).catch(() => ({ ok: false, status: 0 }));
+      if (!p.ok) return { status: 'review', ref, detail: `GitHub answered ${p.status}; will be checked again.` };
+      const pr = await p.json();
+      if (!pr.merged_at) return pr.state === 'closed' ? { status: 'false', ref, detail: 'Closed without merging.' } : { status: 'review', ref, detail: 'Still open. Checked again until it is merged or closed.' };
+      if (pr.base?.ref !== 'master') return { status: 'false', ref, detail: "Not merged into BitGo's master branch." };
+    }
     if (hit && proof.type === 'commit') {
       // Page 2 leaves out the file list, which is all this call does not need.
       const m = await fetchRetry(`https://api.github.com/repos/${REPO}/compare/${j.sha}...master?per_page=1&page=2`, { headers: gh }).catch(() => ({ ok: false, status: 0 }));
@@ -219,15 +230,10 @@ async function revealOne({ commit, salt, body, finder_pk, finder_sig }, env, jso
   let v = proof.err ? { status: 'false', ref: null, detail: proof.err } : await check(kind, proof, env, row.sealed_at).catch(() => ({ status: 'review', detail: 'Check failed; will be retried.' }));
   const ref = v.ref ?? null;
 
-  let first = 0;
   const fresh = await isNew(db, v);
-  if (v.status === 'true' && ref) {
-    const earlier = await db.prepare("SELECT COUNT(*) n FROM seals WHERE ref = ? AND status = 'true' AND sealed_at < ?").bind(ref, row.sealed_at).first();
-    first = earlier.n ? 0 : 1;
-  }
-  const stmts = [db.prepare('UPDATE seals SET revealed_at = ?, body = ?, kind = ?, ref = ?, status = ?, first = ?, new_to_foreglow = ?, detail = ?, finder = ?, finder_sig = ?, lead_s = ?, commit_at = ?, adds_token = ? WHERE commit_hash = ?')
-    .bind(now, body, kind, ref, v.status, first, fresh, v.detail, finder?.fp ?? null, finder?.sig ?? null, v.lead_s ?? null, v.commit_at ?? null, v.adds_token ?? null, c)];
-  if (first) stmts.push(db.prepare("UPDATE seals SET first = 0 WHERE ref = ? AND commit_hash != ? AND sealed_at > ?").bind(ref, c, row.sealed_at));
+  const stmts = [db.prepare('UPDATE seals SET revealed_at = ?, body = ?, kind = ?, ref = ?, status = ?, first = 0, new_to_foreglow = ?, detail = ?, finder = ?, finder_sig = ?, lead_s = ?, commit_at = ?, adds_token = ? WHERE commit_hash = ?')
+    .bind(now, body, kind, ref, v.status, fresh, v.detail, finder?.fp ?? null, finder?.sig ?? null, v.lead_s ?? null, v.commit_at ?? null, v.adds_token ?? null, c)];
+  if (v.status === 'true' && ref) stmts.push(setFirst(db, ref));
   await db.batch(stmts);
   await signVerdict(env, c);
   await reward(env, c).catch(() => {});
@@ -413,13 +419,8 @@ export async function recheck(env) {
     await db.prepare('UPDATE seals SET checked_at = ? WHERE commit_hash = ?').bind(new Date().toISOString(), row.commit_hash).run();
     if (v?.status === 'review' && row.kind === 'oracle' && Date.now() - Date.parse(row.sealed_at) > 60 * 864e5) v = { ...v, status: 'false', detail: 'Not in the Chainlink Robinhood list within 60 days of the seal.' };
     if (!v || v.status === 'review') continue;
-    let first = 0;
-    if (v.status === 'true') {
-      const earlier = await db.prepare("SELECT COUNT(*) n FROM seals WHERE ref = ? AND status = 'true' AND sealed_at < ?").bind(v.ref, row.sealed_at).first();
-      first = earlier.n ? 0 : 1;
-    }
-    const stmts = [db.prepare('UPDATE seals SET status = ?, ref = ?, first = ?, new_to_foreglow = ?, detail = ?, lead_s = ?, commit_at = ?, adds_token = ? WHERE commit_hash = ?').bind(v.status, v.ref, first, await isNew(db, v), v.detail, v.lead_s ?? null, v.commit_at ?? null, v.adds_token ?? null, row.commit_hash)];
-    if (first) stmts.push(db.prepare('UPDATE seals SET first = 0 WHERE ref = ? AND commit_hash != ? AND sealed_at > ?').bind(v.ref, row.commit_hash, row.sealed_at));
+    const stmts = [db.prepare('UPDATE seals SET status = ?, ref = ?, first = 0, new_to_foreglow = ?, detail = ?, lead_s = ?, commit_at = ?, adds_token = ? WHERE commit_hash = ?').bind(v.status, v.ref ?? null, await isNew(db, v), v.detail, v.lead_s ?? null, v.commit_at ?? null, v.adds_token ?? null, row.commit_hash)];
+    if (v.status === 'true' && v.ref) stmts.push(setFirst(db, v.ref));
     await db.batch(stmts);
     await signVerdict(env, row.commit_hash);
     await reward(env, row.commit_hash).catch(() => {});
@@ -466,13 +467,13 @@ export function cupState(cup, now) {
 /** rows: true first seals with judged_at (time of the true verdict) and address, oldest judgment first. */
 export function cupPlaces(cup, rows, paid = {}, now = new Date().toISOString(), claims = {}) {
   const places = [];
-  const seen = new Set();
+  const seen = new Set(), taken = new Set(); // one place per account, one per record
   const sorted = [...rows].sort((a, b) => a.judged_at.localeCompare(b.judged_at) || a.sealed_at.localeCompare(b.sealed_at));
   for (const s of sorted) {
     if (places.length >= cup.prizes.length) break;
     if (s.sealed_at < cup.opens || s.sealed_at >= cup.closes || s.judged_at >= cup.closes) continue;
-    if (!qualifies({ kinds: cup.kinds, min_lead_s: cup.min_lead_s }, s) || seen.has(s.account_id)) continue;
-    seen.add(s.account_id);
+    if (!qualifies({ kinds: cup.kinds, min_lead_s: cup.min_lead_s }, s) || seen.has(s.account_id) || (s.ref && taken.has(s.ref))) continue;
+    seen.add(s.account_id); taken.add(s.ref);
     const place = places.length + 1;
     const payable = new Date(Date.parse(s.judged_at) + cup.hold_hours * 3600e3).toISOString();
     places.push({

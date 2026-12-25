@@ -65,7 +65,7 @@ test('First Find Cup: window, one place per account, judged order, hold and paym
   assert.equal(cupState(CUP, '2026-12-09T23:59:59.000Z'), 'upcoming');
   assert.equal(cupState(CUP, CUP.opens), 'open');
   assert.equal(cupState(CUP, CUP.closes), 'closed');
-  const row = (o) => ({ status: 'true', first: 1, new_to_foreglow: 1, kind: 'registry', lead_s: null, address: '0x' + 'ab'.repeat(20), ref: 'r', commit_hash: 'c', ...o });
+  const row = (o) => ({ status: 'true', first: 1, new_to_foreglow: 1, kind: 'registry', lead_s: null, address: '0x' + 'ab'.repeat(20), ref: `r${o.account_id}`, commit_hash: 'c', ...o });
   const rows = [
     row({ account_id: 1, sealed_at: '2026-12-11T00:00:00.000Z', judged_at: '2026-12-11T00:00:01.000Z' }),
     row({ account_id: 1, sealed_at: '2026-12-11T01:00:00.000Z', judged_at: '2026-12-11T01:00:01.000Z' }), // same account: no second place
@@ -82,4 +82,9 @@ test('First Find Cup: window, one place per account, judged order, hold and paym
   assert.deepEqual(p.map((x) => x.judged_at), ['2026-12-11T00:00:01.000Z', '2026-12-13T00:00:00.000Z', '2026-12-14T00:00:01.000Z']);
   assert.deepEqual(p.map((x) => x.status), ['paid', 'owed', 'holding']);
   assert.equal(CUP.prizes.reduce((a, b) => a + b, 0), 3500000);
+});
+
+test('First Find Cup: one record can win one place only', () => {
+  const row = (id) => ({ status: 'true', first: 1, new_to_foreglow: 1, kind: 'registry', address: '0x' + 'ab'.repeat(20), ref: 'commit:x', commit_hash: String(id), account_id: id, sealed_at: '2026-12-11T00:00:00.000Z', judged_at: '2026-12-11T00:00:01.000Z' });
+  assert.equal(cupPlaces(CUP, [row(1), row(2), row(3)]).length, 1);
 });

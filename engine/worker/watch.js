@@ -44,12 +44,13 @@ export function filters(body) {
 export function matches(w, s) {
   const symbols = JSON.parse(w.symbols), kinds = JSON.parse(w.kinds);
   if (kinds.length && !kinds.includes(s.kind)) return false;
-  if (symbols.length && !symbols.includes(String(s.symbol ?? '').toUpperCase())) return false;
+  // A lock of a token outside the registry carries whatever ticker its maker chose, so it never stands for that ticker.
+  if (symbols.length && (s.unverified || !symbols.includes(String(s.symbol ?? '').toUpperCase()))) return false;
   return true;
 }
 
 export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', proposed: 'BitGo pull request', oracle: 'Oracle feed', listing: 'App listing', contract: 'Contract change', trading_contract: 'Trading contract', lock: 'HoodLock', check: 'Enclaus check' };
-export const line = (s) => `${LABEL[s.kind] ?? s.kind} · ${s.symbol ?? 'Robinhood Chain'} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${s.note ?? ''} · ${s.source_url}`;
+export const line = (s) => `${LABEL[s.kind] ?? s.kind} · ${s.symbol ?? 'Robinhood Chain'}${s.unverified ? ' (not in the registry)' : ''} · ${s.at.slice(0, 16).replace('T', ' ')} UTC · ${s.note ?? ''} · ${s.source_url}`;
 
 /** Body for one delivery, shaped for the receiving host. */
 export function payload(url, signs) {

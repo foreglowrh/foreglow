@@ -43,3 +43,10 @@ test('payload is shaped for Discord, Slack and plain JSON', () => {
 test('hmac matches node:crypto HMAC-SHA256', async () => {
   assert.equal(await hmac('s3cret', '{"a":1}'), createHmac('sha256', 's3cret').update('{"a":1}').digest('hex'));
 });
+
+test('a lock of a copycat token does not reach people who watch the real ticker', () => {
+  const fake = { kind: 'lock', symbol: 'CASHCAT', unverified: 1 };
+  assert.ok(!matches({ symbols: '["CASHCAT"]', kinds: '[]' }, fake));
+  assert.ok(matches({ symbols: '["CASHCAT"]', kinds: '[]' }, { ...fake, unverified: 0 }));
+  assert.ok(matches({ symbols: '[]', kinds: '["lock"]' }, fake), 'people who watch all locks still get it');
+});

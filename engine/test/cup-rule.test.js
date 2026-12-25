@@ -159,3 +159,26 @@ test('when the list cannot be read the seal waits', async (t) => {
   w.gh.rawStatus = 200; await recheck(w.env);
   assert.deepEqual([w.row().status, w.row().adds_token], ['true', 1]); assert.equal(w.rewards().length, 1);
 });
+
+test('two seals of one record in the same millisecond: exactly one is first', async (t) => {
+  const w = world(t), db = w.env.DB.raw, at = '2026-12-16T10:00:00.000Z', body = JSON.stringify({ v: 1, kind: 'registry', url: `https://github.com/BitGo/BitGoJS/commit/${SHA}`, note: '' });
+  const seals = ['d', 'e', 'f'].map((c) => ({ salt: c.repeat(64), commit: sha(`${body}:${c.repeat(64)}`) }));
+  for (const [i, x] of seals.entries()) db.prepare('INSERT INTO seals (commit_hash, sealed_at, ip_hash, account_id) VALUES (?, ?, ?, ?)').run(x.commit, at, 'x', i + 1);
+  for (const x of [...seals].reverse()) await reveal(new Request('https://foreglow.cloud/v1/reveal', { method: 'POST', body: JSON.stringify({ ...x, body }) }), w.env, json);
+  const first = db.prepare("SELECT commit_hash FROM seals WHERE status = 'true' AND first = 1").all();
+  assert.deepEqual(first.map((r) => r.commit_hash), [seals[0].commit], 'the one stored first, whatever the order of the reveals');
+});
+
+test('a pull request proves a registry sign only after it is merged into master', async (t) => {
+  const pull = async (pr) => {
+    const w = world(t), body = JSON.stringify({ v: 1, kind: 'registry', url: 'https://github.com/BitGo/BitGoJS/pull/77', note: '' }), salt = 'a'.repeat(64), commit = sha(`${body}:${salt}`);
+    globalThis.fetch = async (u) => Response.json(String(u).includes('/files') ? [{ filename: 'modules/statics/src/coins/hoodethTokens.ts' }] : pr);
+    w.env.DB.raw.prepare("INSERT INTO seals (commit_hash, sealed_at, ip_hash, account_id) VALUES (?, '2026-12-16T10:00:00.000Z', 'x', 1)").run(commit);
+    const r = await reveal(new Request('https://foreglow.cloud/v1/reveal', { method: 'POST', body: JSON.stringify({ commit, salt, body }) }), w.env, json);
+    return (await r.json()).seal.status;
+  };
+  assert.equal(await pull({ number: 77, state: 'open', merged_at: null, base: { ref: 'master' } }), 'review');
+  assert.equal(await pull({ number: 77, state: 'closed', merged_at: null, base: { ref: 'master' } }), 'false');
+  assert.equal(await pull({ number: 77, state: 'closed', merged_at: '2026-12-16T11:00:00Z', base: { ref: 'someone-else' } }), 'false');
+  assert.equal(await pull({ number: 77, state: 'closed', merged_at: '2026-12-16T11:00:00Z', base: { ref: 'master' } }), 'true');
+});
