@@ -19,12 +19,19 @@ export function checkSubscription(s) {
   const bad = () => { throw new Error('subscription_invalid'); };
   let u; try { u = new URL(s?.endpoint); } catch { bad(); }
   if (u.protocol !== 'https:' || u.port || u.username || u.password || u.href.length > 1000 || !HOSTS.some((h) => h.test(u.hostname))) bad();
-  // One browser, one spelling: a fragment never reaches the service, and only Windows carries its token in the query.
-  if (u.href.includes('#') || (u.href.includes('?') && !u.hostname.endsWith('.notify.windows.com'))) bad();
+  // One browser, one spelling. The path has no escapes, empty or dot parts; only Windows has a query, exactly one token,
+  // which is written again in one encoding.
+  if (!/^(\/[A-Za-z0-9_:=.~-]+)+\/?$/.test(u.pathname) || u.href.includes('#')) bad();
+  let endpoint = u.origin + u.pathname;
+  if (u.hostname.endsWith('.notify.windows.com')) {
+    const q = [...u.searchParams], t = q[0]?.[1] ?? '';
+    if (u.pathname !== '/w/' || q.length !== 1 || q[0][0] !== 'token' || !/^[A-Za-z0-9+/=_-]+$/.test(t)) bad();
+    endpoint += `?token=${encodeURIComponent(t)}`;
+  } else if (u.href.includes('?') || u.pathname.endsWith('/')) bad();
   const p = un(s.keys?.p256dh), a = un(s.keys?.auth);
   if (p.length !== 65 || p[0] !== 4 || a.length !== 16) bad();
   try { const e = createECDH('prime256v1'); e.generateKeys(); e.computeSecret(p); } catch { bad(); } // must be a point on the curve
-  return { endpoint: u.href, p256dh: b64(p), auth: b64(a) };
+  return { endpoint, p256dh: b64(p), auth: b64(a) };
 }
 
 /** The encrypted body for one message. `fixed` is for the RFC's test vector only. */

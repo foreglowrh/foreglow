@@ -37,11 +37,13 @@ test('encryption matches the example in RFC 8291', () => {
 test('only real push services and real keys are taken', () => {
   const ok = browser().sub;
   assert.equal(push.checkSubscription(ok).endpoint, ok.endpoint);
-  for (const h of ['web.push.apple.com', 'updates.push.services.mozilla.com', 'wns2-par02p.notify.windows.com']) assert.ok(push.checkSubscription(browser(h).sub));
-  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1/x', 'https://evil.com/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.com/x', 'https://fcm.googleapis.com:8443/x', 'https://u:p@fcm.googleapis.com/x', 'https://notpush.apple.com/x', `${ok.endpoint}#1`, `${ok.endpoint}#`, `${ok.endpoint}?a=1`, `${ok.endpoint}?`, '']) assert.throws(() => push.checkSubscription({ ...ok, endpoint }), { message: 'subscription_invalid' }, endpoint);
+  for (const h of ['web.push.apple.com', 'updates.push.services.mozilla.com']) assert.ok(push.checkSubscription(browser(h).sub));
+  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1/x', 'https://evil.com/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.com/x', 'https://fcm.googleapis.com:8443/x', 'https://u:p@fcm.googleapis.com/x', 'https://notpush.apple.com/x', `${ok.endpoint}#1`, `${ok.endpoint}#`, `${ok.endpoint}?a=1`, `${ok.endpoint}?`, `${ok.endpoint}/`, 'https://fcm.googleapis.com/fcm/send/%61bc', 'https://fcm.googleapis.com/fcm//send/abc', '']) assert.throws(() => push.checkSubscription({ ...ok, endpoint }), { message: 'subscription_invalid' }, endpoint);
   assert.throws(() => push.checkSubscription({ ...ok, keys: { ...ok.keys, p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString('base64url') } }));
   assert.throws(() => push.checkSubscription({ ...ok, keys: { ...ok.keys, auth: 'AAAA' } }));
-  assert.ok(push.checkSubscription(browser('wns2-par02p.notify.windows.com', '/w/?token=abc').sub));
+  const win = (q) => push.checkSubscription(browser('wns2-par02p.notify.windows.com', `/w/${q}`).sub).endpoint;
+  assert.equal(win('?token=BQY%2ba%3d'), win('?%74oken=BQ%59%2Ba='));
+  for (const q of ['', '?token=', '?token=a&x=1', '?token=a&token=a', '?x=a', '?token=a b']) assert.throws(() => win(q), q);
   assert.throws(() => push.checkSubscription(null));
 });
 
