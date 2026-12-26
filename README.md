@@ -46,7 +46,7 @@ The first read of every source takes a few minutes. Copy `.env.example` to `.env
 
 ## What is not switched on yet
 
-Private questions, Telegram alerts, on-chain anchors, paid calls and holder levels. The [roadmap](https://foreglow.cloud/roadmap) says what runs today.
+Private questions on the server's own key, Telegram alerts, on-chain anchors, paid calls and holder levels. The [roadmap](https://foreglow.cloud/roadmap) says what runs today.
 
 ## Licence
 

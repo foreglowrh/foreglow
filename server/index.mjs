@@ -10,6 +10,7 @@ import { gzipSync } from 'node:zlib';
 import { openD1 } from './d1.mjs';
 import * as extra from './extra.mjs';
 import { card, homeCard } from './og.mjs';
+import { newKeys } from '../engine/worker/push.js';
 import * as x402 from '../engine/worker/x402.js';
 import worker from '../engine/worker/index.js';
 
@@ -29,15 +30,19 @@ if (!process.env.PQ_SEED) {
   if (!existsSync(f)) await writeFile(f, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
   process.env.PQ_SEED = (await readFile(f, 'utf8')).trim();
 }
+// The key pair that signs browser notifications, made the same way. Replacing it would disconnect every browser.
+const pushFile = join(DATA, 'push-keys.json');
+if (!existsSync(pushFile)) await writeFile(pushFile, JSON.stringify(newKeys()), { mode: 0o600, flag: 'wx' });
+const PUSH_KEYS = JSON.parse(await readFile(pushFile, 'utf8'));
 const KEYS = ['GITHUB_TOKEN', 'RPC_URL', 'PQ_SEED', 'OFFROUTER_KEY', 'ENCLAUS_KEY', 'HEY', 'TG_TOKEN', 'TG_HOOK_SECRET', 'TG_BOT', 'ANCHOR_KEY', 'ANCHOR_CONTRACT', 'SIGNS_CONTRACT', 'PAY_TO', 'X402_FACILITATOR', 'TIER_TOKEN', 'TIER_DECIMALS', 'TIER_HOLDER_MIN', 'TIER_PRO_MIN', 'PARTNERS', 'REWARD_FIRST', 'REWARD_WEEKLY_CAP', 'REWARD_POOL', 'CUP'];
 const env = {
-  ...Object.fromEntries(KEYS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), DB, SEND: sendHook, PROBE: probe,
+  ...Object.fromEntries(KEYS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), DB, PUSH_KEYS, SEND: sendHook, PROBE: probe,
   ASSETS: { fetch: async (r) => { const f = join(DIST, 'finder.html'); return new URL(r.url).pathname === '/finder' && existsSync(f) ? new Response(await readFile(f)) : new Response('not found', { status: 404 }); } },
   VISITOR_RL: limiter(Number(process.env.RATE_PER_MINUTE) || 60),
 };
 // Pages of this site read several endpoints at once; the 180 a minute ceiling still counts them.
 const OWN = { ...env, VISITOR_RL: { limit: async () => ({ success: true }) } };
-const FEATURES = { ask: !!env.OFFROUTER_KEY, anchor: !!(env.ANCHOR_KEY && env.ANCHOR_CONTRACT), x402: !!env.PAY_TO, telegram: !!(env.TG_TOKEN && env.TG_HOOK_SECRET && env.TG_BOT), email: false, enclaus: !!env.ENCLAUS_KEY, holders: !!env.TIER_TOKEN };
+const FEATURES = { push: true, ask: !!env.OFFROUTER_KEY, anchor: !!(env.ANCHOR_KEY && env.ANCHOR_CONTRACT), x402: !!env.PAY_TO, telegram: !!(env.TG_TOKEN && env.TG_HOOK_SECRET && env.TG_BOT), email: false, enclaus: !!env.ENCLAUS_KEY, holders: !!env.TIER_TOKEN };
 const TRUSTED = process.env.TRUST_PROXY === '1';
 const extraRate = limiter(120), pageRate = limiter(90), cardRate = limiter(20), proofRate = limiter(10), engineRate = limiter(180), authRate = limiter(20), writeRate = limiter(20), eventRate = limiter(30);
 
@@ -179,7 +184,7 @@ const PAGES = {
   '/seal': ['seal.html', "Seal a sign | Foreglow", "Found a sign first? Seal it. Only a hash leaves your browser; reveal it later and prove when you knew."],
   '/quantum': ['quantum.html', "How seals are signed | Foreglow", "How seals and records are hashed, signed with ML-DSA-65 and SLH-DSA, and checked in your own browser."],
   '/private': ['private.html', "Private ask and swap | Foreglow", "Ask about any token with the question encrypted in your browser, and swap with the order hidden until it fills."],
-  '/alerts': ['alerts.html', "Alerts and API | Foreglow", "Get the next sign by Telegram, email, webhook, Atom feed, MCP or JSON."],
+  '/alerts': ['alerts.html', "Alerts and API | Foreglow", "Get the next sign as a browser notification, by webhook, Atom feed, MCP or JSON."],
   '/account': ['account.html', "Your account | Foreglow", "Sign in with a wallet signature: full history, watchlist, alerts, API keys and seals. No gas, no email."],
   '/contracts': ['contracts.html', "Contract watch | Foreglow", "Watch any token contract on Robinhood Chain: owner, pause switch and code, read every 15 minutes."],
   '/week': ['week.html', "Listing watch | Foreglow", "What moved on the listing path this week on Robinhood Chain."],
@@ -209,7 +214,7 @@ async function handle(req, res) {
     const auth = p.startsWith('/v1/auth/');
     if (auth && !(await authRate.limit({ key: ip })).success) return json(req, res, { error: 'rate_limited', hint: 'Wait a minute, then sign in again.' }, 429, 0);
     if (auth && req.method === 'POST' && req.headers.origin && req.headers.origin !== new URL(SITE).origin) return json(req, res, { error: 'wrong_origin' }, 403, 0);
-    if (req.method === 'POST' && /^\/v1\/(reveal|seal|contracts|watch)$/.test(p) && !(await writeRate.limit({ key: ip })).success) return json(req, res, { error: 'rate_limited', hint: '20 a minute' }, 429, 0);
+    if (req.method === 'POST' && /^\/v1\/(reveal|seal|contracts|watch|push|push\/test)$/.test(p) && !(await writeRate.limit({ key: ip })).success) return json(req, res, { error: 'rate_limited', hint: '20 a minute' }, 429, 0);
     const shared = req.method === 'GET' && (heavy || p === '/v1/head');
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) if (!/^(host|connection|content-length|cf-connecting-ip|transfer-encoding|accept-encoding)$/.test(k) && typeof v === 'string') headers.set(k, v);

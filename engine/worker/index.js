@@ -6,6 +6,7 @@ import * as hoodlock from './hoodlock.js';
 import * as leads from './leads.js';
 import * as watch from './watch.js';
 import * as alerts from './alerts.js';
+import * as push from './push.js';
 import * as mcp from './mcp.js';
 import * as x402 from './x402.js';
 import * as pq from './pq.js';
@@ -360,6 +361,7 @@ async function poll(env) {
   };
   await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_poll', ?)").bind(new Date().toISOString()).run();
   report.watch = await watch.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));
+  report.push = await push.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));
   report.alerts = await alerts.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));
   await seals.recheck(env).catch(() => {});
   await anchor.run(env).catch(() => {});
@@ -400,6 +402,9 @@ export default {
     }
     if (url.pathname === '/v1/telegram' || url.pathname === '/v1/alerts/confirm' || url.pathname === '/v1/alerts/stop') {
       try { return await alerts.open(req, env, url, signsRecent(env.DB)); } catch { return new Response('Something went wrong. Try again in a minute.', { status: 500 }); }
+    }
+    if (url.pathname === '/v1/push' || url.pathname === '/v1/push/test') {
+      try { return await push.open(req, env, url, json, signsRecent(env.DB)); } catch { return json({ error: 'server_error' }, 500, 0); }
     }
     // Account (session cookie or API key) for everything below. A bad key is an error, not anonymous.
     const gated = url.pathname === '/mcp' || url.pathname === '/feed.xml' || url.pathname.startsWith('/v1');
