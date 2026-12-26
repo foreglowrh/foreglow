@@ -2,7 +2,7 @@
 // same tables as /v1/signs. A sign is a public record, not a prediction.
 
 // The steps a token passes on its way to the app, in the order the page shows them.
-export const PATH = ['proposed', 'registry', 'ofc', 'oracle', 'trading_contract', 'listing'];
+export const PATH = ['proposed', 'registry', 'ofc', 'oracle', 'approved', 'trading_contract', 'listing'];
 // Shown below the path: they say something about a token already on record, not about a new one.
 export const AROUND = ['contract', 'check'];
 // Counted only: HoodLock records are many and rarely about a listing.
@@ -59,6 +59,7 @@ export function sentence(r) {
   add('registry', 'token added to the custody registry', 'tokens added to the custody registry');
   add('ofc', 'OFC list entry', 'OFC list entries');
   add('oracle', 'new Chainlink feed', 'new Chainlink feeds');
+  add('approved', 'token joined the trading list', 'tokens joined the trading list');
   add('trading_contract', 'first transfer into the trading contract', 'first transfers into the trading contract');
   add('listing', 'app listing', 'app listings');
   const pace = r.running ? 'So far this week' : 'That week';

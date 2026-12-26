@@ -2,8 +2,9 @@
 // match are POSTed to it. Discord and Slack webhook URLs get their own message shape; any other URL gets JSON
 // signed with HMAC-SHA256 over the raw body (header X-Foreglow-Signature: sha256=<hex>), keyed by the secret that
 // was returned once, when the watch was made. The same secret deletes the watch.
+import { ipKey } from './ip.js';
 
-export const KINDS = ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'trading_contract', 'lock', 'check'];
+export const KINDS = ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'approved', 'trading_contract', 'lock', 'check'];
 const MAX_PER_IP_HOUR = 5;
 const MAX_ACTIVE_PER_IP = 10;
 const MAX_FAILS = 5;
@@ -49,7 +50,7 @@ export function matches(w, s) {
   return true;
 }
 
-export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', proposed: 'BitGo pull request', oracle: 'Oracle feed', listing: 'App listing', contract: 'Contract change', trading_contract: 'Trading contract', lock: 'HoodLock', check: 'Enclaus check' };
+export const LABEL = { registry: 'Custody registry', ofc: 'BitGo OFC list', proposed: 'BitGo pull request', oracle: 'Oracle feed', listing: 'App listing', contract: 'Contract change', approved: 'Trading list', trading_contract: 'Trading contract', lock: 'HoodLock', check: 'Enclaus check' };
 // Text from strangers reaches signs in three ways: the ticker and name of a token outside the registry, the ticker of
 // one someone asked us to watch, and a pull request, which anyone can open. Messages show none of it as written.
 // Only a token in BitGo's registry is trusted by name; any other ticker is shown only if it is letters, digits, _ or -.
@@ -95,7 +96,7 @@ export async function create(req, env, json, w = null, limits = null) {
   let url, f;
   try { url = checkUrl(body.url); f = filters(body); } catch (e) { return json({ error: e.message }, 400, 0); }
   const db = env.DB;
-  const ip = await sha(`watch:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`);
+  const ip = await ipKey('watch', req);
   const hourAgo = new Date(Date.now() - 3600e3).toISOString();
   const [recent, active] = await Promise.all([
     db.prepare('SELECT COUNT(*) n FROM watches WHERE ip_hash = ? AND created_at > ?').bind(ip, hourAgo).first(),
@@ -138,10 +139,11 @@ export async function deliver(env, selectSigns) {
   const db = env.DB;
   const watches = (await db.prepare('SELECT * FROM watches WHERE disabled = 0').all()).results;
   if (!watches.length) return { watches: 0, sent: 0 };
-  const from = Math.min(...watches.map((w) => w.last_sign_id));
-  const fresh = await selectSigns(from, 200);
+  // Each webhook reads from its own position, so one that is far behind cannot hold back the others.
+  const reads = new Map(), after = (id) => { if (!reads.has(id)) reads.set(id, selectSigns(id, 200)); return reads.get(id); };
   let sent = 0;
   const one = async (w) => {
+    const fresh = await after(w.last_sign_id);
     const mine = fresh.filter((s) => s.id > w.last_sign_id && matches(w, s)).slice(0, BATCH);
     const top = fresh.filter((s) => s.id > w.last_sign_id).reduce((m, s) => Math.max(m, s.id), w.last_sign_id);
     if (!mine.length) {

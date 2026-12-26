@@ -1,5 +1,6 @@
 // Browser notifications (Web Push), written against RFC 8291 (encryption), RFC 8188 (aes128gcm) and RFC 8292 (VAPID).
 // The push service of the browser's maker carries the message but cannot read it.
+import { ipKey } from './ip.js';
 import { createCipheriv, createECDH, createHash, createHmac, createPrivateKey, randomBytes, sign as ecSign } from 'node:crypto';
 import { filters, LABEL, tokenLabel, noteText } from './watch.js';
 import { wants } from './alerts.js';
@@ -101,7 +102,7 @@ export async function open(req, env, url, json, selectRecent) {
   if (p === '/v1/push' && req.method === 'POST') {
     let sub, f;
     try { sub = checkSubscription(b.subscription); f = filters(b); } catch (e) { return json({ error: e.message, hint: { subscription_invalid: 'This browser’s push address was not accepted.', too_many_symbols: '50 tokens at most.' }[e.message] }, 400, 0); }
-    if (!(await take(db, `push:i:${sha(`push:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`)}`, LIMITS.per_ip_day))) return json({ error: 'rate_limited', hint: `${LIMITS.per_ip_day} changes a day. Try again tomorrow (UTC).` }, 429, 0);
+    if (!(await take(db, `push:i:${await ipKey('push', req)}`, LIMITS.per_ip_day))) return json({ error: 'rate_limited', hint: `${LIMITS.per_ip_day} changes a day. Try again tomorrow (UTC).` }, 429, 0);
     const h = sha(sub.endpoint), was = await db.prepare('SELECT id FROM pushes WHERE endpoint_hash = ?').bind(h).first();
     if (!was && (await db.prepare('SELECT COUNT(*) n FROM pushes').first()).n >= LIMITS.total) return json({ error: 'full', hint: 'No more browsers can be added right now. The Atom feed and webhooks still work.' }, 503, 0);
     const id = randomBytes(8).toString('hex'), stop = randomBytes(24).toString('hex');

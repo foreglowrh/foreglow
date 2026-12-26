@@ -4,6 +4,7 @@
 // Email: the address gets one confirmation message; nothing else is sent until its button is pressed.
 // Both then get a test sign, and after each 15-minute read the new signs that match, each with its source link.
 // Removing an alert, /stop in the chat, or the unsubscribe link deletes the row with the chat id or address.
+import { ipKey } from './ip.js';
 import { filters, matches, used, LABEL, tokenLabel, noteText } from './watch.js';
 
 const SITE = 'https://foreglow.cloud';
@@ -162,7 +163,7 @@ async function create(req, env, w, limits, json) {
   if ((await used(db, id)) >= limits.watches) return json({ error: 'too_many_alerts', hint: `${limits.watches} alerts on this account, webhooks included. Remove one first.` }, 429);
   if (email) {
     // A confirmation goes to an address nobody has proved yet, so it is limited four ways.
-    const ip = await sha(`alert:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`);
+    const ip = await ipKey('alert', req);
     const ok = (await take(db, `confirm:a:${id}`, DAILY.confirm_account)) && (await take(db, `confirm:i:${ip}`, DAILY.confirm_ip))
       && (await take(db, `confirm:t:${await sha(`alert:${email}`)}`, DAILY.confirm_address)) && (await take(db, 'confirm:all', DAILY.confirm_all));
     if (!ok) return json({ error: 'rate_limited', hint: 'Too many confirmation emails today. Try again tomorrow (UTC).' }, 429);

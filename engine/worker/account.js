@@ -159,6 +159,7 @@ async function nonce(env, url, json) {
   await env.DB.prepare('INSERT INTO auth_nonces (nonce, created_at) VALUES (?, ?)').bind(n, now()).run();
   // Old nonces go when new ones are made, so the table stays small.
   await env.DB.prepare('DELETE FROM auth_nonces WHERE created_at < ?').bind(new Date(Date.now() - 86400e3).toISOString()).run().catch(() => {});
+  await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()).run().catch(() => {});
   const a = url.searchParams.get('address');
   const message = /^0x[0-9a-fA-F]{40}$/.test(a ?? '')
     ? createSiweMessage({ address: getAddress(a), chainId: CHAIN_ID, domain: url.host, nonce: n, uri: url.origin, version: '1', issuedAt: new Date(), statement: STATEMENT })

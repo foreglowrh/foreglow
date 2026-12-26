@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { openD1 } from './d1.mjs';
 import * as extra from './extra.mjs';
+import { market } from './market.mjs';
+import * as src from '../engine/worker/sources.js';
 import { card, homeCard } from './og.mjs';
 import { newKeys } from '../engine/worker/push.js';
 import * as x402 from '../engine/worker/x402.js';
@@ -44,7 +46,7 @@ const env = {
 const OWN = { ...env, VISITOR_RL: { limit: async () => ({ success: true }) } };
 const FEATURES = { push: true, ask: !!env.OFFROUTER_KEY, anchor: !!(env.ANCHOR_KEY && env.ANCHOR_CONTRACT), x402: !!env.PAY_TO, telegram: !!(env.TG_TOKEN && env.TG_HOOK_SECRET && env.TG_BOT), email: false, enclaus: !!env.ENCLAUS_KEY, holders: !!env.TIER_TOKEN };
 const TRUSTED = process.env.TRUST_PROXY === '1';
-const extraRate = limiter(120), pageRate = limiter(90), cardRate = limiter(20), proofRate = limiter(10), engineRate = limiter(180), authRate = limiter(20), writeRate = limiter(20), eventRate = limiter(30);
+const marketRate = limiter(20), checkRate = limiter(25), extraRate = limiter(120), pageRate = limiter(90), cardRate = limiter(20), proofRate = limiter(10), engineRate = limiter(180), authRate = limiter(20), writeRate = limiter(20), eventRate = limiter(30);
 
 function limiter(max) {
   let hits = new Map(), since = Date.now();
@@ -83,7 +85,7 @@ async function tokenAnswer(q) {
   return { status: r.status, body: await r.json() };
 }
 
-const KINDS = { proposed: 'Pull request', registry: 'BitGo registry', ofc: 'Off-chain registry', oracle: 'Price feed', trading_contract: 'Trading contract', listing: 'Robinhood app', contract: 'Contract change', lock: 'Token lock', check: 'Contract check' };
+const KINDS = { proposed: 'Pull request', registry: 'BitGo registry', ofc: 'Off-chain registry', oracle: 'Price feed', approved: 'Trading list', trading_contract: 'Trading contract', listing: 'Robinhood app', contract: 'Contract change', lock: 'Token lock', check: 'Contract check' };
 
 /** The answer in one sentence. Only counts and dates that are in the record. */
 export function verdict(a, track) {
@@ -95,6 +97,17 @@ export function verdict(a, track) {
   if (a.watched) return `${s} is not in BitGo's registry. Its contract is watched for changes.`;
   if (a.feed) return `${s} has a Chainlink price feed but no entry in BitGo's registry.`;
   return `${s} is not in BitGo's registry.`;
+}
+
+/** What the answer means for the reader, and what is still worth watching. Counts come from the record. */
+export function nextFor(a, t, track, onList) {
+  const led = track.tokens.filter((x) => x.listed_at && x.approved_at && x.approved_at < x.listed_at).length;
+  const both = led && led === track.listed ? `${led === 2 ? 'Both' : `All ${led}`} listed tokens joined that list before the app` : null;
+  if (t?.listed_at) return 'The listing path is complete. What can still change is its contract and its locked tokens.';
+  if (t) return onList ? `It is on the trading list. ${both ? both + ', but that is a small sample, not a rule.' : 'The app is the step still missing.'}` : `Not on the trading list yet. ${both ? both + ', so that is the step to watch. It is a small sample, not a rule.' : ''}`.trim();
+  if (a.token?.kind === 'stock') return 'Robinhood issues stock tokens itself, so there is no listing to wait for. What can still change is the contract: owner, pause switch and code.';
+  if (a.token?.kind === 'stable') return 'Stablecoins are left out of the listing count.';
+  return "The listing path we follow starts with BitGo's registry. Anyone can reuse a ticker, so compare the contract address.";
 }
 
 /** Tokens outside the registry still have lock records; they are matched by contract address, or by ticker with a warning. */
@@ -116,24 +129,25 @@ async function lookup(q) {
     const name = q.startsWith('0x') ? 'This contract' : q.toUpperCase();
     if (!o) return { status: 404, body: { error: 'not_found', query: q, sentence: `No public sign of ${q.startsWith('0x') ? 'this contract' : name} in any source we read.` } };
     const many = o.tokens.length > 1;
-    return { status: 200, body: { query: q, outside_registry: true, symbol: o.locks[0].symbol, sentence: many ? `${o.tokens.length} different contracts use the ticker ${name}. None is in BitGo's registry. Search by address to be sure.` : `${o.locks[0].symbol || name} is not in BitGo's registry. It has ${o.locks.length} lock record${o.locks.length === 1 ? '' : 's'}.`, address: many ? null : o.tokens[0], signs: [], locks: o.locks, steps: [], base_rate: { listed: track.listed, total: track.total } } };
+    return { status: 200, body: { query: q, outside_registry: true, symbol: o.locks[0].symbol, sentence: many ? `${o.tokens.length} different contracts use the ticker ${name}. None is in BitGo's registry. Search by address to be sure.` : `${o.locks[0].symbol || name} is not in BitGo's registry. It has ${o.locks.length} lock record${o.locks.length === 1 ? '' : 's'}.`, address: many ? null : o.tokens[0], signs: [], locks: o.locks, steps: [], next: nextFor({}, null, track, false), base_rate: { listed: track.listed, total: track.total } } };
   }
   const t = track.tokens.find((x) => x.address === body.token?.address?.toLowerCase());
   const first = (k) => body.signs.find((s) => s.kind === k);
   const held = body.token ? (await DB.prepare('SELECT held, seen_at FROM mm_state WHERE token_key = ?').bind(body.token.key).first()) : null;
+  const appr = body.token ? (await DB.prepare('SELECT on_list FROM approved_state WHERE token_key = ?').bind(body.token.key).first()) : null;
   const stock = body.token?.kind === 'stock';
   const step = (id, label, sign, extraDone, why) => ({ id, label, why, done: !!(sign || extraDone), at: sign?.at ?? null, url: sign?.source_url ?? extraDone?.url ?? null, note: extraDone?.note ?? null });
   const addr = body.token?.address, mm = '0x51c72848c68a965f66fa7a88855f9f7784502a7f';
   const steps = [
     step('registry', "In BitGo's registry", first('registry'), null, "BitGo, a large custodian, lists it in its public code."),
     step('oracle', 'Chainlink price feed', first('oracle'), body.feed && { url: `https://data.chain.link/feeds/robinhood/mainnet/${body.feed.proxy}`, note: 'Already there when we started' }, 'Chainlink publishes a price for it on Robinhood Chain.'),
-    step('trading_contract', 'In the trading contract', first('trading_contract'), held?.held && { url: `https://robinhoodchain.blockscout.com/token/${addr}?a=${mm}`, note: 'Already there when we started' }, 'One busy trading contract holds some. It holds CASHCAT and PONS too.'),
+    step('approved', 'On the trading list', first('approved'), appr?.on_list && { url: `https://robinhoodchain.blockscout.com/address/${mm}?tab=read_contract`, note: 'Already there when we started' }, 'A busy trading contract, labelled Wintermute according to The Block, is approved to trade it.' + (held?.held ? ' It holds some now.' : '')),
     ...(stock ? [] : [step('listing', 'In the Robinhood app', first('listing'), null, 'Robinhood lists it as tradable.')]),
   ];
   const locks = addr ? (await outside(addr))?.locks ?? [] : [];
   const prices = addr && body.token.kind === 'token' ? await extra.priceSeries(DB, addr) : [];
   return { status: 200, body: { query: q, symbol: body.token?.symbol ?? body.feed?.ticker ?? body.watched?.symbol, name: body.token?.name?.replace(/ • Robinhood$/, '') ?? body.watched?.name ?? null, kind: body.token?.kind ?? null, address: addr ?? body.watched?.address ?? null,
-    sentence: verdict(body, track), steps, signs: body.signs.map((s) => ({ id: s.id, kind: s.kind, label: KINDS[s.kind] ?? s.kind, at: s.at, note: s.note, url: s.source_url })), locks, track: t ?? null, prices, base_rate: { listed: track.listed, total: track.total } } };
+    sentence: verdict(body, track), next: nextFor(body, t, track, !!(appr?.on_list || first('approved'))), steps, signs: body.signs.map((s) => ({ id: s.id, kind: s.kind, label: KINDS[s.kind] ?? s.kind, at: s.at, note: s.note, url: s.source_url })), locks, track: t ?? null, prices, base_rate: { listed: track.listed, total: track.total } } };
 }
 
 const QUERY = /^(0x[0-9a-fA-F]{40}|\$?[A-Za-z0-9.]{1,24})$/;
@@ -151,6 +165,12 @@ async function api(req, res, url, ip) {
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, { error: 'method_not_allowed' }, 405, 0);
   if (!(await extraRate.limit({ key: ip })).success) return json(req, res, { error: 'rate_limited', hint: '120 requests a minute' }, 429, 0);
+  if (p === '/api/market') {
+    const q = (url.searchParams.get('t') ?? '').trim().replace(/^\$/, '');
+    if (!QUERY.test(q)) return json(req, res, { error: 'bad_query' }, 400, 60);
+    if (!(await marketRate.limit({ key: ip })).success) return json(req, res, { error: 'rate_limited', hint: '20 a minute' }, 429, 0);
+    return json(req, res, await market(q, { keep: (k, fn) => cached(k, 600e3, fn), mayCheck: async () => (await checkRate.limit({ key: 'all' })).success }), 200, 60);
+  }
   if (p === '/api/features') return json(req, res, FEATURES);
   if (p === '/api/home') return json(req, res, await cached('home', 30e3, () => extra.home(DB)));
   if (p === '/api/track') return json(req, res, await cached('track', 60e3, () => extra.track(DB)), 200, 60);
@@ -190,17 +210,36 @@ const PAGES = {
   '/week': ['week.html', "Listing watch | Foreglow", "What moved on the listing path this week on Robinhood Chain."],
   '/docs': ['docs.html', "Docs | Foreglow", "The free JSON API, sign-in, alerts, MCP server, seals and sources of Foreglow."],
   '/holders': ['holders.html', "Levels and contest | Foreglow", "What each account level opens, and how the first-find contest works."],
+  '/status': ['status.html', "Source status | Foreglow", "When each public source was last read, and what is not switched on yet."],
+  '/about': ['about.html', "About and method | Foreglow", "What counts as a sign, how each date is read, what we do not know, and how to reach Foreglow."],
+  '/privacy': ['privacy.html', "Privacy | Foreglow", "What Foreglow stores, for how long, and what it never asks for."],
+  '/terms': ['terms.html', "Terms | Foreglow", "The rules for using Foreglow, in plain words."],
   '/roadmap': ['roadmap.html', "Roadmap | Foreglow", "What runs today, what waits for a key or a contract, and what comes after."],
 };
+
+/** The part of an address one visitor controls: all of an IPv4 address, the first 64 bits of an IPv6 one, written in full. */
+export function netOf(addr) {
+  if (!addr.includes(':')) return addr;
+  if (/^::ffff:\d+\./i.test(addr)) return addr.slice(7);
+  const [a, b = ''] = addr.toLowerCase().split('%')[0].split('::'), l = a ? a.split(':') : [], r = b ? b.split(':') : [];
+  return (addr.includes('::') ? [...l, ...Array(Math.max(0, 8 - l.length - r.length)).fill('0'), ...r] : l).slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':');
+}
+
+/** Sources with no good read for three hours. One that waits for a key is not counted. */
+async function staleSources() {
+  const rows = (await DB.prepare("SELECT k, v FROM meta WHERE k LIKE 'src:%'").all()).results;
+  return rows.map((r) => [r.k.slice(4), JSON.parse(r.v)]).filter(([, v]) => !v.last?.skipped && !(Date.now() - Date.parse(v.ok_at) < 3 * 3600e3)).map(([n]) => n);
+}
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
-  const addr = (process.env.TRUST_PROXY === '1' && req.headers['x-real-ip']) || req.socket.remoteAddress || 'unknown', ip = addr.includes(':') && !addr.startsWith('::ffff:') ? addr.split(':').slice(0, 4).join(':') : addr;
+  const addr = (process.env.TRUST_PROXY === '1' && req.headers['x-real-ip']) || req.socket.remoteAddress || 'unknown', ip = netOf(addr);
   if (p === '/health') {
     const last = (await DB.prepare("SELECT v FROM meta WHERE k = 'last_poll'").first())?.v ?? null;
     const age = last ? Math.round((Date.now() - Date.parse(last)) / 1000) : null;
-    return json(req, res, { ok: age != null && age < 2700, last_poll: last, age_seconds: age, ...(TRUSTED ? {} : { jobs }) }, 200, 0);
+    const stale = await staleSources(), ok = age != null && age < 2700 && !stale.length;
+    return json(req, res, { ok, last_poll: last, age_seconds: age, stale_sources: stale, ...(TRUSTED ? {} : { jobs }) }, ok ? 200 : 503, 0);
   }
   if (p.startsWith('/api/')) return api(req, res, url, ip);
   if (p === '/token') { res.writeHead(302, { ...SECURITY, location: '/holders' }); return res.end(); }
@@ -231,6 +270,8 @@ async function handle(req, res) {
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, { error: 'method_not_allowed' }, 405, 0);
   if (p === '/robots.txt') return send(req, res, 200, `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${SITE}/sitemap.xml\n`, { 'content-type': TYPES['.txt'] });
+  if (p === '/.well-known/security.txt') return send(req, res, 200, `Contact: https://github.com/foreglowrh/foreglow/security\nContact: https://x.com/foreglowcloud\nExpires: 2027-12-01T00:00:00.000Z\nPolicy: https://github.com/foreglowrh/foreglow/blob/main/SECURITY.md\nPreferred-Languages: en, id\nCanonical: ${SITE}/.well-known/security.txt\n`, { 'content-type': TYPES['.txt'] });
+  if (p === '/llms.txt') return send(req, res, 200, `# Foreglow\n\n> Public records that can appear before a Robinhood listing, for tokens on Robinhood Chain. Each record links to its proof. Records, not predictions.\n\n${Object.entries(PAGES).map(([u, [, t, d]]) => `- [${t.replace(' | Foreglow', '')}](${SITE}${u}): ${d}`).join('\n')}\n\n## Data\n\n- [JSON API](${SITE}/v1): free, documented at ${SITE}/docs\n- [One token](${SITE}/v1/tokens/CASHCAT)\n- [Atom feed](${SITE}/feed.xml)\n- MCP server: ${SITE}/mcp\n`, { 'content-type': TYPES['.txt'] });
   if (p === '/sitemap.xml') {
     const t = await cached('track', 60e3, () => extra.track(DB));
     return send(req, res, 200, `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...Object.keys(PAGES), ...t.tokens.map((x) => `/t/${x.symbol}`)].map((u) => `<url><loc>${esc(SITE + u)}</loc></url>`).join('')}</urlset>`, { 'content-type': TYPES['.xml'] });
@@ -298,6 +339,8 @@ if (process.env.NO_JOBS !== '1') {
     if (!priced.n || Date.now() - Date.parse(priced.at) > 5 * 3600e3) await job('prices', () => extra.readPrices(env));
   })();
   setInterval(poll, 15 * 60e3);
+  // The trading list is one cheap call, so it is read every minute. A new entry starts a full round, which sends the alerts.
+  setInterval(() => job('approved', async () => { const r = await src.run(env, 'approved', src.approved); if (r?.first) await poll(); return r; }), 60e3);
   setInterval(() => job('locks', () => extra.readLocks(env)), 60 * 60e3);
   setInterval(() => job('prices', () => extra.readPrices(env)), 6 * 3600e3);
 }

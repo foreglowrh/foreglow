@@ -75,6 +75,15 @@ async function head(env, path) {
   return { sha: 'master', date: new Date().toISOString(), msg: `Seen in BitGo ${path.split('/').pop()}`, url: `https://github.com/${REPO}/commits/master/${path}`, ref: null, via: 'raw' };
 }
 
+// An entry is public in BitGo's list from the moment its pull request is merged. The date inside a commit can be hours
+// earlier, even earlier than the pull request itself.
+async function publicSince(env, commit) {
+  if (commit.via !== 'api') return commit.date;
+  const prs = await ghJson(env, `/repos/${REPO}/commits/${commit.sha}/pulls`).catch(() => []);
+  const merged = (Array.isArray(prs) ? prs : []).filter((p) => p.merged_at && p.base?.ref === 'master').map((p) => p.merged_at).sort();
+  return merged[0] ?? commit.date;
+}
+
 // S1: BitGo custody registry (hoodethTokens.ts).
 export async function registry(env) {
   const db = env.DB;
@@ -86,6 +95,7 @@ export async function registry(env) {
   const fresh = [...live].filter(([key]) => !have.has(key));
   // Without the API the file is re-read every poll; tokens are only rewritten when something is new.
   if (commit.via === 'raw' && !fresh.length) return { new: 0, via: 'raw' };
+  if (fresh.length) commit.date = await publicSince(env, commit);
   const stmts = [];
   for (const [key, t] of commit.via === 'api' ? live : fresh) {
     stmts.push(db.prepare('INSERT OR REPLACE INTO tokens (key, symbol, name, kind, address, decimals) VALUES (?, ?, ?, ?, ?, ?)')
@@ -108,6 +118,7 @@ export async function ofc(env) {
   const live = parseOfc(await raw(commit.sha, FILES.ofc));
   if (live.size < 100) throw new Error(`ofc parse gave ${live.size} entries`);
   const have = new Set((await db.prepare("SELECT token_key FROM signs WHERE kind = 'ofc'").all()).results.map((r) => r.token_key));
+  if ([...live].some((key) => !have.has(key))) commit.date = await publicSince(env, commit);
   const stmts = [];
   for (const key of live) {
     if (have.has(key)) continue;
@@ -132,6 +143,8 @@ export async function proposals(env) {
   const byNum = new Map(open.map((p) => [p.number, p]));
   const want = new Set([...open.filter((p) => LIKELY.test(p.title)).map((p) => p.number), ...found.items.map((i) => i.number)]);
   const known = new Map((await db.prepare('SELECT pr, head_sha, state FROM proposals').all()).results.map((r) => [r.pr, r]));
+  // Anyone can open a pull request that edits lines of tokens already in the registry. Those propose nothing new.
+  const inRegistry = new Set((await db.prepare('SELECT key FROM tokens').all()).results.map((r) => r.key));
   const stmts = [];
   let reads = 0, added = 0;
   for (const num of want) {
@@ -142,7 +155,7 @@ export async function proposals(env) {
     if (reads++ >= MAX_FILE_READS) break;
     const files = await ghJson(env, `/repos/${REPO}/pulls/${num}/files?per_page=100`);
     const f = files.find((x) => x.filename === FILES.registry);
-    const keys = f ? [...parsePatch(f.patch).keys()] : [];
+    const keys = f ? [...parsePatch(f.patch).keys()].filter((key) => !inRegistry.has(key)) : [];
     stmts.push(db.prepare(`INSERT INTO proposals (pr, title, url, state, created_at, head_sha, keys, checked_at) VALUES (?, ?, ?, 'open', ?, ?, ?, ?)
       ON CONFLICT(pr) DO UPDATE SET title = excluded.title, head_sha = excluded.head_sha, keys = excluded.keys, checked_at = excluded.checked_at`)
       .bind(num, p.title, p.html_url, p.created_at, p.head.sha, JSON.stringify(keys), new Date().toISOString()));
@@ -240,9 +253,19 @@ export async function multicall(calls, block) {
   return res.map((r) => (r.success && r.returnData.length > 2 ? r.returnData : null));
 }
 
+/** For contracts nobody vouched for: when a batch fails as a whole, it is split until the contract that broke it is alone (null). */
+export async function multicallEach(calls, block, call = multicall) {
+  if (!calls.length) return [];
+  try { return await call(calls, block); } catch (e) {
+    if (calls.length === 1) return [null];
+    const half = calls.length >> 1;
+    return [...(await multicallEach(calls.slice(0, half), block, call)), ...(await multicallEach(calls.slice(half), block, call))];
+  }
+}
+
 const word = (hex) => (hex ? BigInt(hex.slice(0, 66)) : null);
 const addrOf = (hex) => (hex && BigInt(hex) !== 0n ? `0x${hex.slice(-40)}`.toLowerCase() : null);
-const SEL = { paused: '0x5c975abb', implementation: '0x5c60da1b', balanceOf: '0x70a08231', owner: '0x8da5cb5b' };
+const SEL = { paused: '0x5c975abb', implementation: '0x5c60da1b', balanceOf: '0x70a08231', owner: '0x8da5cb5b', totalSupply: '0x18160ddd' };
 const ZERO = '0x0000000000000000000000000000000000000000';
 
 // S6: a token's proxy points to a new implementation, its beacon is upgraded, it is paused or unpaused, or its owner()
@@ -276,7 +299,16 @@ export async function contracts(env) {
 
   // paused() for every token and implementation() of every beacon, in one multicall.
   const beacons = [...new Set(tokens.map((t) => t.beacon).filter(Boolean))];
-  const res = await multicall([...tokens.map((t) => ({ to: t.address, data: SEL.paused })), ...beacons.map((b) => ({ to: b, data: SEL.implementation }))], block);
+  // Registry tokens share one call. Each contract added by a visitor is read alone, so one that burns all the gas only
+  // silences itself.
+  const read = async (list) => {
+    const own = list.filter((c) => c.trusted), rest = list.filter((c) => !c.trusted), out = new Map();
+    (await multicall(own, block)).forEach((r, i) => out.set(own[i], r));
+    for (let i = 0; i < rest.length; i += 8) await Promise.all(rest.slice(i, i + 8).map(async (c) => out.set(c, (await multicallEach([c], block))[0])));
+    return list.map((c) => out.get(c) ?? null);
+  };
+  const vouched = (t) => t.key.startsWith('hoodeth:');
+  const res = await read([...tokens.map((t) => ({ to: t.address, data: SEL.paused, trusted: vouched(t) })), ...beacons.map((b) => ({ to: b, data: SEL.implementation, trusted: tokens.some((t) => t.beacon === b && vouched(t)) }))]);
   tokens.forEach((t, i) => {
     if (res[i] == null) return;
     const paused = word(res[i]) === 1n ? 1 : 0;
@@ -286,7 +318,7 @@ export async function contracts(env) {
   });
   // owner() for every token, in its own multicall. A failed call (no owner(), or the read failed) changes nothing, so a
   // sign only comes from two good reads that differ.
-  const owners = await multicall(tokens.map((t) => ({ to: t.address, data: SEL.owner })), block);
+  const owners = await read(tokens.map((t) => ({ to: t.address, data: SEL.owner, trusted: vouched(t) })));
   tokens.forEach((t, i) => {
     if (owners[i] == null || owners[i].length < 66) return;
     const owner = `0x${owners[i].slice(26, 66)}`.toLowerCase();
@@ -353,7 +385,37 @@ export async function firstRead(address) {
   return out;
 }
 
-// S2: the first time the trading contract holds a registry token (balanceOf > 0). One multicall per poll.
+// Anyone can send a few units of a token to any address. Less than a millionth of the supply is not counted as held.
+export const holds = (balance, supply) => balance > 0n && (!supply || balance * 1000000n >= supply);
+
+/** The addresses in an ABI-encoded address[] answer. Anything malformed is an error, never an empty list. */
+export function addressList(hex) {
+  const w = String(hex ?? '').slice(2).match(/.{64}/g) ?? [], n = w.length > 1 && BigInt('0x' + w[0]) === 32n ? Number(BigInt('0x' + w[1])) : 0;
+  if (!n || n > 5000 || w.length < n + 2) throw new Error('the approved list did not read');
+  return w.slice(2, n + 2).map((x) => `0x${x.slice(24)}`.toLowerCase());
+}
+
+// S2b: a registry token joins the list of tokens the trading contract is approved to trade. One call, read every minute.
+export async function approved(env, call = rpc) {
+  const db = env.DB, on = new Set(addressList(await call('eth_call', [{ to: MM, data: '0x09b0d50a' }, 'latest']))), now = new Date().toISOString();
+  const tokens = (await db.prepare('SELECT t.key, lower(t.address) AS address, a.on_list FROM tokens t LEFT JOIN approved_state a ON a.token_key = t.key').all()).results;
+  const begun = tokens.some((t) => t.on_list != null), stmts = [];
+  let first = 0;
+  for (const t of tokens) {
+    const is = on.has(t.address) ? 1 : 0;
+    if (is === t.on_list) continue;
+    if (is && begun) {
+      first++;
+      stmts.push(db.prepare("INSERT OR IGNORE INTO signs (kind, token_key, at, source_url, ref, note) VALUES ('approved', ?, ?, ?, ?, ?)")
+        .bind(t.key, now, `${EXPLORER}/address/${MM}?tab=read_contract`, 'getAllApprovedTokens()', `First seen on the approved list of trading contract ${MM.slice(0, 6)}…${MM.slice(-4)}`));
+    }
+    stmts.push(db.prepare('INSERT OR REPLACE INTO approved_state (token_key, on_list, seen_at) VALUES (?, ?, ?)').bind(t.key, is, now));
+  }
+  if (stmts.length) await db.batch(stmts);
+  return { on_list: on.size, tokens: tokens.length, first };
+}
+
+// S2: the first time the trading contract holds a registry token. One multicall per poll.
 export async function tradingContract(env) {
   const db = env.DB;
   const block = await rpc('eth_blockNumber', []);
@@ -361,12 +423,13 @@ export async function tradingContract(env) {
   const now = new Date().toISOString();
   const tokens = (await db.prepare(`SELECT t.key, t.address, m.held FROM tokens t LEFT JOIN mm_state m ON m.token_key = t.key`).all()).results;
   const data = `${SEL.balanceOf}${MM.slice(2).padStart(64, '0')}`;
-  const res = await multicall(tokens.map((t) => ({ to: t.address, data })), block);
+  const all = await multicall([...tokens.map((t) => ({ to: t.address, data })), ...tokens.map((t) => ({ to: t.address, data: SEL.totalSupply }))], block);
+  const res = all.slice(0, tokens.length), supply = all.slice(tokens.length);
   const stmts = [];
   let first = 0;
   tokens.forEach((t, i) => {
     if (res[i] == null) return;
-    const held = word(res[i]) > 0n ? 1 : 0;
+    const held = holds(word(res[i]), word(supply[i])) ? 1 : 0;
     if (held && t.held === 0) {
       first++;
       stmts.push(db.prepare("INSERT OR IGNORE INTO signs (kind, token_key, at, source_url, ref, note) VALUES ('trading_contract', ?, ?, ?, ?, ?)")

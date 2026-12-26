@@ -6,5 +6,5 @@ mkdirSync(to, { recursive: true, mode: 0o700 });
 const file = `${to}/signs-${new Date().toISOString().slice(0, 10)}.sqlite`;
 rmSync(file, { force: true });
 const db = new DatabaseSync(`${from}/signs.sqlite`); db.exec(`VACUUM INTO '${file}'`); db.close(); chmodSync(file, 0o600);
-if (existsSync(`${from}/pq-seed`)) { copyFileSync(`${from}/pq-seed`, `${to}/pq-seed`); chmodSync(`${to}/pq-seed`, 0o600); }
+for (const f of ['pq-seed', 'push-keys.json']) if (existsSync(`${from}/${f}`)) { copyFileSync(`${from}/${f}`, `${to}/${f}`); chmodSync(`${to}/${f}`, 0o600); }
 for (const f of readdirSync(to).filter((f) => /^signs-\d{4}-\d\d-\d\d\.sqlite$/.test(f)).sort().slice(0, -7)) rmSync(`${to}/${f}`);

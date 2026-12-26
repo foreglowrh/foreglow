@@ -1,6 +1,6 @@
 // What this site adds to the sign record: the full lock history, an unlock calendar, and a track record with prices.
 import * as hoodlock from '../engine/worker/hoodlock.js';
-import { multicall } from '../engine/worker/sources.js';
+import { multicall, multicallEach } from '../engine/worker/sources.js';
 import { fetchRetry } from '../engine/worker/net.js';
 
 const OFFICIAL = 'https://rpc.mainnet.chain.robinhood.com';
@@ -95,7 +95,7 @@ async function describe(addresses) {
   const out = new Map();
   for (let i = 0; i < addresses.length; i += 60) {
     const part = addresses.slice(i, i + 60);
-    const r = await multicall(part.flatMap((to) => [{ to, data: '0x95d89b41' }, { to, data: '0x313ce567' }, { to, data: '0x18160ddd' }]), 'latest');
+    const r = await multicallEach(part.flatMap((to) => [{ to, data: '0x95d89b41' }, { to, data: '0x313ce567' }, { to, data: '0x18160ddd' }]), 'latest');
     part.forEach((a, j) => {
       const d = r[j * 3 + 1] ? Number(BigInt(r[j * 3 + 1].slice(0, 66))) : 18;
       out.set(a, { symbol: hoodlock.symbolOf(r[j * 3]), decimals: d <= 36 ? d : 18, supply: r[j * 3 + 2] ? BigInt(r[j * 3 + 2].slice(0, 66)).toString() : null });
@@ -186,6 +186,8 @@ export async function track(db, now = Date.now()) {
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'listing') AS listed_at,
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'trading_contract') AS trading_at,
       (SELECT held FROM mm_state WHERE token_key = t.key) AS held,
+      (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'approved') AS approved_at,
+      (SELECT on_list FROM approved_state WHERE token_key = t.key) AS on_list,
       EXISTS (SELECT 1 FROM feeds f WHERE f.ticker = t.symbol AND f.asset_class = 'crypto') AS has_feed,
       p.reserve_usd, p.read_at AS price_read_at
     FROM tokens t LEFT JOIN pools p ON p.token = lower(t.address) WHERE t.kind = 'token' ORDER BY registry_at DESC, t.symbol`).all()).results;
@@ -196,7 +198,7 @@ export async function track(db, now = Date.now()) {
     const change = (a, b) => (a && b ? Math.round((b.close / a.close - 1) * 1000) / 10 : null);
     out.push({
       symbol: t.symbol, name: t.name, address: t.address, proposed_at: t.proposed_at, registry_at: t.registry_at, listed_at: t.listed_at,
-      has_feed: !!t.has_feed, trading_contract: !!(t.held || t.trading_at),
+      has_feed: !!t.has_feed, trading_contract: !!(t.held || t.trading_at), approved: !!(t.on_list || t.approved_at), approved_at: t.approved_at ?? null,
       days_since_registry: t.registry_at ? Math.floor((now - Date.parse(t.registry_at)) / DAY) : null,
       days_to_listing: t.listed_at && t.registry_at ? Math.round((Date.parse(t.listed_at) - Date.parse(t.registry_at)) / DAY * 10) / 10 : null,
       price: { registry_day: at?.close ?? null, listing_day: list?.close ?? null, last: last?.close ?? null, last_day: last ? new Date(last.day * 1000).toISOString().slice(0, 10) : null, stale: !!last && now / 1000 - last.day > 4 * 86400,
@@ -206,7 +208,7 @@ export async function track(db, now = Date.now()) {
   }
   const listed = out.filter((t) => t.listed_at).length;
   const moves = out.filter((t) => !t.price.stale).map((t) => t.price.change_since_registry).filter((x) => x != null).sort((a, b) => a - b);
-  return { read_at: tokens.find((t) => t.price_read_at)?.price_read_at ?? null, total: out.length, listed, with_feed: out.filter((t) => t.has_feed).length, with_trading_contract: out.filter((t) => t.trading_contract).length,
+  return { read_at: tokens.find((t) => t.price_read_at)?.price_read_at ?? null, total: out.length, listed, with_feed: out.filter((t) => t.has_feed).length, with_trading_contract: out.filter((t) => t.trading_contract).length, with_approved: out.filter((t) => t.approved).length,
     below_registry_price: moves.filter((x) => x < 0).length, priced: moves.length, tokens: out,
     note: 'Counts BitGo registry tokens on Robinhood Chain that are not stock tokens or stablecoins. A past record is not a prediction.' };
 }
@@ -219,8 +221,9 @@ export async function priceSeries(db, address) {
 export async function home(db, now = Date.now()) {
   const t = await track(db, now);
   const from = new Date(Math.floor(now / DAY) * DAY - 28 * DAY).toISOString();
-  const [latest, perDay, poll, top, un] = await Promise.all([
+  const [latest, path, perDay, poll, top, un] = await Promise.all([
     db.prepare(`SELECT s.id, s.kind, s.at, s.note, s.source_url, CASE WHEN s.kind = 'lock' AND COALESCE(s.token_key, '') = '' THEN 1 ELSE 0 END AS unverified, COALESCE(k.symbol, NULLIF(s.ticker, ''), UPPER(SUBSTR(s.token_key, 9))) AS symbol FROM signs s LEFT JOIN tokens k ON k.key = s.token_key WHERE s.baseline = 0 ORDER BY s.at DESC, s.id DESC LIMIT 1`).first(),
+    db.prepare(`SELECT s.id, s.kind, s.at, s.note, s.source_url, CASE WHEN s.kind = 'lock' AND COALESCE(s.token_key, '') = '' THEN 1 ELSE 0 END AS unverified, COALESCE(k.symbol, NULLIF(s.ticker, ''), UPPER(SUBSTR(s.token_key, 9))) AS symbol FROM signs s LEFT JOIN tokens k ON k.key = s.token_key WHERE s.baseline = 0 AND s.kind IN ('proposed', 'registry', 'ofc', 'oracle', 'approved', 'trading_contract', 'listing') ORDER BY s.at DESC, s.id DESC LIMIT 1`).first(),
     db.prepare('SELECT substr(at, 1, 10) AS day, COUNT(*) AS n FROM signs WHERE baseline = 0 AND at >= ? GROUP BY day').bind(from).all(),
     getMeta(db, 'last_poll'),
     db.prepare('SELECT MAX(id) AS id, COUNT(*) AS n FROM signs WHERE baseline = 0').first(),
@@ -229,7 +232,7 @@ export async function home(db, now = Date.now()) {
   const map = new Map(perDay.results.map((r) => [r.day, r.n]));
   const days = Array.from({ length: 29 }, (_, i) => { const d = new Date(Date.parse(from) + i * DAY).toISOString().slice(0, 10); return { day: d, n: map.get(d) ?? 0 }; });
   const stocks = (await db.prepare("SELECT symbol FROM tokens WHERE kind = 'stock' AND symbol IN ('NVDA','TSLA','AAPL','HOOD','AMZN','META','MSFT','GOOGL','AMD','COIN','PLTR','SPY','MSTR','NFLX','INTC','GME','QQQ','ORCL') ORDER BY symbol").all()).results.map((r) => r.symbol);
-  return { read_at: poll, latest, total_signs: top.n, max_id: top.id, days, listed: t.listed, total: t.total, with_feed: t.with_feed, with_trading_contract: t.with_trading_contract,
+  return { read_at: poll, latest, total_signs: top.n, max_id: top.id, days, listed: t.listed, total: t.total, with_feed: t.with_feed, with_trading_contract: t.with_trading_contract, with_approved: t.with_approved, listing_days: t.tokens.map((x) => x.days_to_listing).filter((x) => x != null).sort((a, b) => a - b), latest_path: path ?? null,
     tokens: t.tokens.map(({ symbol, name, registry_at, listed_at, days_since_registry }) => ({ symbol, name, registry_at, listed_at, days_since_registry })), stocks,
     unlocks_7d: un.unlocks.length, next_unlock: un.unlocks[0] ?? null };
 }

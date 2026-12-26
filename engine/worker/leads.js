@@ -2,12 +2,13 @@
 // nothing is estimated. Pairs with no data are left out, and every answer carries the time it was computed.
 
 // Milestones in the order a token usually meets them.
-export const STEPS = ['proposed', 'merged', 'ofc', 'trading_contract', 'oracle', 'listing'];
+export const STEPS = ['proposed', 'merged', 'ofc', 'approved', 'trading_contract', 'oracle', 'listing'];
 export const PAIRS = [
   ['proposed', 'merged'],   // a BitGo pull request opened → merged into master
   ['merged', 'oracle'],     // in the registry → Chainlink feed
   ['merged', 'listing'],    // in the registry → tradable in the Robinhood app
   ['proposed', 'listing'],
+  ['approved', 'listing'],  // on the trading contract's approved list → tradable in the app
   ['trading_contract', 'listing'],
 ];
 
@@ -47,6 +48,7 @@ export async function load(db, symbol) {
   const q = db.prepare(`SELECT t.key, t.symbol, t.kind,
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'proposed') AS proposed,
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'ofc') AS ofc,
+      (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'approved') AS approved,
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'trading_contract') AS trading_contract,
       (SELECT MIN(at) FROM signs WHERE token_key = t.key AND kind = 'listing') AS listing,
       (SELECT MIN(at) FROM signs WHERE kind = 'oracle' AND ticker = t.symbol AND baseline = 0) AS oracle

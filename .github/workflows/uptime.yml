@@ -1,0 +1,13 @@
+name: uptime
+# Fails, and so notifies the owner, when the live site is down or a source has gone stale.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -sS --fail-with-body --retry 4 --retry-delay 30 --retry-all-errors -m 20 https://foreglow.cloud/health

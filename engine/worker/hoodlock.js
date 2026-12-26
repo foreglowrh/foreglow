@@ -9,7 +9,7 @@
 // block and eth_getLogs over one block, which is all this needs.
 import { keccak256, toHex } from 'viem';
 import { fetchRetry } from './net.js';
-import { multicall } from './sources.js';
+import { multicall, multicallEach } from './sources.js';
 
 const RPC = 'https://robinhood.drpc.org';
 const PROOF = 'https://hoodlock.tech/proof';
@@ -34,7 +34,8 @@ const TOKEN_TOPIC = Object.fromEntries(Object.values(TYPES).map((t) => [t.event,
 const SYMBOL = sel('symbol()');
 const DECIMALS = sel('decimals()');
 const words = (data) => (data.slice(2).match(/.{64}/g) ?? []).map((w) => BigInt(`0x${w}`));
-const day = (s) => new Date(Number(s) * 1000).toISOString().slice(0, 10);
+// A record can hold any number as its date; past the year 9999 it is shown as that year, so one odd record cannot stop the reader.
+const day = (s) => new Date(Math.min(Number(s), 253402300799) * 1000).toISOString().slice(0, 10);
 const word = (n) => n.toString(16).padStart(64, '0');
 
 /** Whole-token amount with at most 2 decimals, e.g. 1,250,000 or 0.5. */
@@ -151,7 +152,7 @@ export async function run(env, { rpc = client(), budget = BUDGET } = {}) {
   const others = [...new Set(found.map((f) => logs.get(`${f.t.event}:${f.id}`)).filter(Boolean).map((l) => `0x${l.topics[TOKEN_TOPIC[l.topics[0]]].slice(-40)}`.toLowerCase()).filter((a) => !tokens.has(a)))];
   const info = new Map();
   if (others.length) {
-    const res = await rpc.multicall(others.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]), head);
+    const res = await multicallEach(others.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]), head, rpc.multicall);
     others.forEach((a, i) => info.set(a, { symbol: symbolOf(res[2 * i]), decimals: res[2 * i + 1] ? Math.min(Number(BigInt(res[2 * i + 1].slice(0, 66))), 36) : 18 }));
   }
   const stmts = [];

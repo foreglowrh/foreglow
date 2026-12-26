@@ -1,5 +1,6 @@
 // Sealed Signs: a finder seals a public sign (only its hash reaches us), then reveals it later.
 // On reveal the agent checks one condition: does the public record exist?
+import { ipKey } from './ip.js';
 import * as pq from './pq.js';
 import { fetchRetry } from './net.js';
 import { checkUrl } from './watch.js';
@@ -35,7 +36,7 @@ export async function seal(req, env, json, w = null) {
   const { commit } = await req.json().catch(() => ({}));
   const c = String(commit || '').toLowerCase();
   if (!HEX64.test(c)) return json({ error: 'bad_commit', hint: 'commit must be a sha256 hex string' }, 400, 0);
-  const ip = await sha256((req.headers.get('cf-connecting-ip') || 'local') + ':foreglow-seal');
+  const ip = await ipKey('seal', req);
   const hourAgo = new Date(Date.now() - 3600e3).toISOString();
   const recent = await db.prepare('SELECT COUNT(*) n FROM seals WHERE ip_hash = ? AND sealed_at > ?').bind(ip, hourAgo).first();
   if (recent.n >= 20) return json({ error: 'rate_limited', hint: '20 seals per hour' }, 429, 0);

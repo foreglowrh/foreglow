@@ -9,7 +9,7 @@ const tool = (name, description, properties, required, path) => ({ name, descrip
 
 export const TOOLS = [
   tool('latest_signs', 'Newest public signs on Robinhood Chain, newest first, each with its UTC time and source link. A sign is a public record, not a prediction.',
-    { kind: { type: 'string', enum: ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'trading_contract', 'lock', 'check'], description: 'Only this kind' }, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'How many (default 20)' } }, [],
+    { kind: { type: 'string', enum: ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'approved', 'trading_contract', 'lock', 'check'], description: 'Only this kind' }, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'How many (default 20)' } }, [],
     (a) => `/v1/signs?limit=${Math.min(Math.max(Number(a.limit) || 20, 1), 50)}${a.kind ? `&kind=${encodeURIComponent(a.kind)}` : ''}`),
   tool('token', 'One token: its BitGo registry entry, its Chainlink feed if any, every sign in order, and for project tokens the builder context read from HEY Research Lab (credited, null when HEY has none).',
     { symbol: str('Ticker, e.g. CASHCAT or AAPL') }, ['symbol'], (a) => `/v1/tokens/${encodeURIComponent(String(a.symbol).toUpperCase())}`),
@@ -32,7 +32,7 @@ export const TOOLS = [
   { ...tool('call_merge', 'Seal a call that an open BitGo/BitGoJS pull request will merge into the Robinhood Chain token list. Needs an API key (free at https://foreglow.cloud/account). Sealed and revealed at once; the verdict is true only if the pull request merges after the seal, false if it closes or merged before, and stays "review" while open. Returns the seal and its receipt. One call per account per pull request.',
     { url: str('https://github.com/BitGo/BitGoJS/pull/<number>'), note: str('Optional, up to 280 characters, sealed with the call') }, ['url'],
     (a) => ({ post: '/v1/calls', body: { url: a.url, note: a.note ?? '' } })), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
-  tool('first_find_cup', 'First Find Cup standings: 3,500,000 FOREGLOW (2,000,000 / 1,000,000 / 500,000) for the first three accounts whose first find (merge call, or a commit in BitGo\'s master branch, made after the cup opened, that adds a token Foreglow had not recorded) is judged true inside the window, with the rule, places and payment transactions.', {}, [], () => '/v1/cup'),
+  tool('first_find_cup', 'First Find Cup standings. The cup is not open yet and there is nothing to win today. Once open it counts the first three accounts whose first find (merge call, or a commit in BitGo\'s master branch, made after the cup opened, that adds a token Foreglow had not recorded) is judged true inside the window, with the rule, places and payment transactions.', {}, [], () => '/v1/cup'),
   tool('anchors', 'Post-quantum anchors: new seals and verdicts go into a Merkle root within the hour, signed with ML-DSA-65 and SLH-DSA and written to Robinhood Chain. An hour with nothing new adds no anchor.', {}, [], () => '/v1/anchors'),
 ];
 
@@ -49,7 +49,7 @@ async function handle(msg, call) {
       protocolVersion: SUPPORTED.includes(asked) ? asked : VERSION,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: 'foreglow', title: 'Foreglow', version: '0.11.0' },
-      instructions: 'Public signs on Robinhood Chain. Cite the source link of every record you use; a sign is a public record, not a prediction. Times are UTC. Without a key you read the last 30 days, any token, open pull requests, lead-time medians and coverage, 60 requests a minute; send Authorization: Bearer <key> (free at https://foreglow.cloud/account) for full history and higher limits.',
+      instructions: 'Public signs on Robinhood Chain. Cite the source link of every record you use; a sign is a public record, not a prediction. Times are UTC. Every read is open without a key; send Authorization: Bearer <key> (free at https://foreglow.cloud/account) for higher limits.',
     } };
   }
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };

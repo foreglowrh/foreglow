@@ -1,3 +1,4 @@
+import { forgetIps } from './ip.js';
 import * as seals from './seals.js';
 import * as anchor from './anchor.js';
 import * as signsOnchain from './signs-onchain.js';
@@ -19,7 +20,7 @@ import * as week from './week.js';
 import * as contracts from './contracts.js';
 
 const RPC = src.RPC;
-const SOURCES = ['registry', 'ofc', 'proposals', 'feeds', 'listings', 'contracts', 'trading_contract', 'hoodlock', 'enclaus'];
+const SOURCES = ['registry', 'ofc', 'proposals', 'feeds', 'listings', 'contracts', 'approved', 'trading_contract', 'hoodlock', 'enclaus'];
 const POLL_MINUTES = 15;
 
 const json = (data, status = 200, maxAge = 30) =>
@@ -136,15 +137,15 @@ async function ownAddresses(env) {
   return {
     name: 'Foreglow',
     site: 'https://foreglow.cloud',
-    source: 'https://github.com/foreglow/foreglow',
-    x: 'https://x.com/foreglow',
+    source: 'https://github.com/foreglowrh/foreglow',
+    x: 'https://x.com/foreglowcloud',
     chain: { name: 'Robinhood Chain', id: 4663 },
     controls: [
       { role: 'anchor signer', kind: 'EOA', address: anchor.signer(env), note: 'Sends every anchor transaction. Holds gas only.', explorer: anchor.signer(env) ? EX + anchor.signer(env) : null },
       { role: 'anchor log contract', kind: 'contract', address: contract, note: 'SignAnchors: emits one Anchored event per anchor. No owner, no upgrade, no funds. Source: contracts/SignAnchors.sol', explorer: contract ? EX + contract : null },
       { role: 'sign verifier contract', kind: 'contract', address: signsContract, note: 'SignRoots: keeps one Merkle root over the signs of each anchor and checks a sign against it. Only the anchor signer can store a root; a stored root never changes. No upgrade, no funds. Source: contracts/SignRoots.sol', explorer: signsContract ? EX + signsContract : null },
       { role: 'x402 payee', kind: 'EOA with an EIP-7702 delegation', address: x402.PAY_TO, note: 'Receives USDG for /x402 paid calls. A wallet, not a contract Foreglow deployed: its code is the EIP-7702 pointer to MetaMask\'s EIP7702StatelessDeleGator, verified on Sourcify.', delegate: '0x63c0c19a282a1b52b07dd5a65b58948a07dae32b', delegate_source: 'https://repo.sourcify.dev/4663/0x63c0c19a282a1b52b07dd5a65b58948a07dae32b', explorer: EX + x402.PAY_TO },
-    ].filter((c) => c.address),
+    ].filter((c) => c.address && !/^0x0{40}$/.test(c.address)),
     does_not_control: 'Foreglow owns no token contract. The tokens, Chainlink proxies and trading contracts in its records belong to their issuers; Foreglow only reads them.',
     post_quantum_keys: 'https://foreglow.cloud/v1/pq',
     anchors: 'https://foreglow.cloud/v1/anchors',
@@ -355,11 +356,14 @@ async function poll(env) {
     feeds: await src.run(env, 'feeds', src.feeds),
     listings: await src.run(env, 'listings', src.listings),
     contracts: await src.run(env, 'contracts', src.contracts),
+    approved: await src.run(env, 'approved', src.approved),
     trading_contract: await src.run(env, 'trading_contract', src.tradingContract),
     hoodlock: await src.run(env, 'hoodlock', (e) => hoodlock.run(e)),
     enclaus: await src.run(env, 'enclaus', (e) => enclaus.run(e)),
   };
-  await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_poll', ?)").bind(new Date().toISOString()).run();
+  // A round where nothing could be read is not a read.
+  if (Object.values(report).some((r) => r && !r.error && !r.skipped)) await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_poll', ?)").bind(new Date().toISOString()).run();
+  await forgetIps(db).catch((e) => console.error('forget addresses:', e.message));
   report.watch = await watch.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));
   report.push = await push.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));
   report.alerts = await alerts.deliver(env, signsAfter(db)).catch((e) => ({ error: String(e.message) }));

@@ -1,4 +1,5 @@
 // Ask Foreglow: private inference through OffRouter.
+import { ipKey } from './ip.js';
 const asking = new Set();
 // The browser verifies OffRouter's enclave, encrypts the question and the public records to it,
 // and posts the ciphertext here. This Worker only adds the OffRouter key and enforces limits:
@@ -88,7 +89,7 @@ export async function ask(req, env, json, w = null, limits = null) {
   if (bad) return json({ error: bad }, 400, 0);
 
   const db = env.DB;
-  const ip = await sha(`ask:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`);
+  const ip = await ipKey('ask', req);
   const now = Date.now();
   const quota = limits?.ask_per_day ?? 5;
   const day = new Date(now - 86400e3).toISOString();
