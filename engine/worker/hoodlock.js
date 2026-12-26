@@ -149,11 +149,17 @@ export async function run(env, { rpc = client(), budget = BUDGET } = {}) {
     for (const l of await rpc.logs({ address: CONTRACTS, topics: [EVENT_TOPICS], fromBlock: toHex(blk), toBlock: toHex(blk) })) logs.set(`${l.topics[0]}:${BigInt(l.topics[1])}`, l);
     times.set(blk, await rpc.time(blk));
   }
-  // Symbol and decimals for tokens outside the registry, one multicall.
+  // Symbol and decimals for tokens outside the registry: one multicall, and when that fails each token on its own with
+  // its own budget, so a token can only leave its own name unread. A node that is down still stops the run.
   const others = [...new Set(found.map((f) => logs.get(`${f.t.event}:${f.id}`)).filter(Boolean).map((l) => `0x${l.topics[TOKEN_TOPIC[l.topics[0]]].slice(-40)}`.toLowerCase()).filter((a) => !tokens.has(a)))];
   const info = new Map();
   if (others.length) {
-    const res = await multicallEach(others.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]), head, rpc.multicall);
+    const ask = (l) => l.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]);
+    const res = await rpc.multicall(ask(others), head).catch(async () => {
+      const each = [];
+      for (let i = 0; i < others.length; i += 8) each.push(...await Promise.all(others.slice(i, i + 8).map((a) => multicallEach(ask([a]), head, rpc.multicall, { n: 3 }))));
+      return each.flat();
+    });
     others.forEach((a, i) => info.set(a, { symbol: symbolOf(res[2 * i]), decimals: res[2 * i + 1] ? Math.min(Number(BigInt(res[2 * i + 1].slice(0, 66))), 36) : null }));
   }
   const stmts = [];

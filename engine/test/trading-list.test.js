@@ -95,4 +95,6 @@ test('free accounts cannot use up the places of the others', async () => {
   await db.batch(Array.from({ length: 5000 }, (_, i) => db.prepare("INSERT INTO watches (id, url, secret, created_at, ip_hash) VALUES (?, 'https://x', 's', ?, '')").bind(`w${i}`, at)));
   const go = (watches) => create(new Request('http://x', { method: 'POST', body: JSON.stringify({ url: 'https://hooks.site.com/a' }) }), { DB: db }, (b, s) => ({ b, s }), { account: { id: watches } }, { watches });
   assert.equal((await go(3)).s, 503); assert.equal((await go(10)).s, 201);
+  await db.batch(Array.from({ length: 1000 }, (_, i) => db.prepare("INSERT INTO watches (id, url, secret, created_at, ip_hash) VALUES (?, 'https://x', 's', ?, '')").bind(`t${i}`, at)));
+  assert.equal((await go(10)).s, 503);
 });

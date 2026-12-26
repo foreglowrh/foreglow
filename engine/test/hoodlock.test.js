@@ -85,4 +85,14 @@ test('run: every record becomes a sign; registry tokens keep their key, others t
   ]);
   assert.deepEqual(JSON.parse(meta).lock, { next: 2, lo: D + 19 });
   assert.equal((await run({ DB }, { rpc })).signs, 0);
+
+  // The outside token breaks every call it is in: the records are still kept and the run moves on.
+  const broken = async (l) => { if (l.length) throw Object.assign(new Error('rpc timeout'), { contract: false }); return []; };
+  meta = null; rows.length = 0;
+  assert.equal((await run({ DB }, { rpc: { ...rpc, multicall: broken } })).signs, 2);
+  assert.match(rows[0][6], /an unread amount of/); assert.match(rows[1][6], /2 GME locked/);
+  // The node itself is down: nothing is written, the next poll tries again.
+  meta = null; rows.length = 0;
+  await assert.rejects(run({ DB }, { rpc: { ...rpc, multicall: async () => { throw new Error('rpc 503'); } } }), /503/);
+  assert.deepEqual([meta, rows.length], [null, 0]);
 });

@@ -7,7 +7,8 @@ import { ipKey } from './ip.js';
 export const KINDS = ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'approved', 'trading_contract', 'lock', 'check'];
 const MAX_PER_IP_HOUR = 5;
 const MAX_NEW_PER_IP_DAY = 10; // the address value is forgotten after a day, so the lasting caps are per account and in total
-const MAX_ACTIVE = 5000; // for free accounts, which cost nothing to make; partner and holder accounts are never turned away by it
+const MAX_ACTIVE = 5000; // free accounts, which cost nothing to make, stop here
+const MAX_TOTAL = 6000; // everyone; the places in between are kept for partner and holder accounts
 const MAX_FAILS = 5;
 const BATCH = 20;
 
@@ -107,7 +108,7 @@ export async function create(req, env, json, w = null, limits = null) {
   if (recent.n >= MAX_PER_IP_HOUR) return json({ error: 'rate_limited', hint: `${MAX_PER_IP_HOUR} watches per hour` }, 429, 0);
   if (today.n >= MAX_NEW_PER_IP_DAY) return json({ error: 'rate_limited', hint: `${MAX_NEW_PER_IP_DAY} new watches a day` }, 429, 0);
   if (active.n >= MAX_ACTIVE * 0.8) console.error(`webhooks: ${active.n} of ${MAX_ACTIVE} free places in use`);
-  if (active.n >= MAX_ACTIVE && !((limits?.watches ?? 3) > 3)) return json({ error: 'too_many_watches', hint: 'All webhook places are in use. Try again later.' }, 503, 0);
+  if (active.n >= ((limits?.watches ?? 3) > 3 ? MAX_TOTAL : MAX_ACTIVE)) return json({ error: 'too_many_watches', hint: 'All webhook places are in use. Try again later.' }, 503, 0);
   const cap = limits?.watches ?? 3;
   if ((await used(db, w.account.id)) >= cap) return json({ error: 'too_many_watches', hint: `${cap} alerts on this account, Telegram and email included` }, 429, 0);
   const id = rand(8), secret = rand(24);
