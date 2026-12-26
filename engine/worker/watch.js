@@ -6,7 +6,8 @@ import { ipKey } from './ip.js';
 
 export const KINDS = ['registry', 'ofc', 'proposed', 'oracle', 'listing', 'contract', 'approved', 'trading_contract', 'lock', 'check'];
 const MAX_PER_IP_HOUR = 5;
-const MAX_ACTIVE_PER_IP = 10;
+const MAX_NEW_PER_IP_DAY = 10; // the address value is forgotten after a day, so the lasting caps are per account and in total
+const MAX_ACTIVE = 5000;
 const MAX_FAILS = 5;
 const BATCH = 20;
 
@@ -98,12 +99,14 @@ export async function create(req, env, json, w = null, limits = null) {
   const db = env.DB;
   const ip = await ipKey('watch', req);
   const hourAgo = new Date(Date.now() - 3600e3).toISOString();
-  const [recent, active] = await Promise.all([
+  const [recent, today, active] = await Promise.all([
     db.prepare('SELECT COUNT(*) n FROM watches WHERE ip_hash = ? AND created_at > ?').bind(ip, hourAgo).first(),
-    db.prepare('SELECT COUNT(*) n FROM watches WHERE ip_hash = ? AND disabled = 0').bind(ip).first(),
+    db.prepare('SELECT COUNT(*) n FROM watches WHERE ip_hash = ? AND created_at > ?').bind(ip, new Date(Date.now() - 86400e3).toISOString()).first(),
+    db.prepare('SELECT COUNT(*) n FROM watches WHERE disabled = 0').first(),
   ]);
   if (recent.n >= MAX_PER_IP_HOUR) return json({ error: 'rate_limited', hint: `${MAX_PER_IP_HOUR} watches per hour` }, 429, 0);
-  if (active.n >= MAX_ACTIVE_PER_IP) return json({ error: 'too_many_watches', hint: `${MAX_ACTIVE_PER_IP} active per address` }, 429, 0);
+  if (today.n >= MAX_NEW_PER_IP_DAY) return json({ error: 'rate_limited', hint: `${MAX_NEW_PER_IP_DAY} new watches a day` }, 429, 0);
+  if (active.n >= MAX_ACTIVE) return json({ error: 'too_many_watches', hint: 'All webhook places are in use. Try again later.' }, 503, 0);
   const cap = limits?.watches ?? 3;
   if ((await used(db, w.account.id)) >= cap) return json({ error: 'too_many_watches', hint: `${cap} alerts on this account, Telegram and email included` }, 429, 0);
   const id = rand(8), secret = rand(24);

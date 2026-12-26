@@ -4,20 +4,22 @@
 // Chain: through the SignAnchors contract (contracts/SignAnchors.sol) once it is deployed, before that as
 // the data of a 0-value transaction from the anchor wallet to itself. Anyone can rebuild the root from
 // /v1/anchors/{id}, check both signatures against /v1/pq, and compare with the transaction input.
-import { createPublicClient, createWalletClient, defineChain, encodeFunctionData, http } from 'viem';
+import { createPublicClient, createWalletClient, defineChain, encodeFunctionData, fallback, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import * as pq from './pq.js';
 import { proofFor } from './merkle.js';
 import * as signsOnchain from './signs-onchain.js';
 import { BYTECODE } from '../contracts/bytecode.js';
 
-const RPC = 'https://robinhood.drpc.org';
+const RPC = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood.drpc.org'];
 const TAG = '464f5245474c4f5732'; // "FOREGLOW2": root (32) + sigs_hash (32) + key_fp (32)
-const chain = defineChain({ id: 4663, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
+const chain = defineChain({ id: 4663, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: RPC } } });
 const HOUR = 3600e3;
 
 export const signer = (env) => (env.ANCHOR_KEY ? privateKeyToAccount(env.ANCHOR_KEY).address : null);
-const pub = () => createPublicClient({ chain, transport: http(RPC) });
+/** Both public nodes, the second when the first does not answer. ANCHOR_RPC points a test at a local chain. */
+export const via = (env) => fallback((env.ANCHOR_RPC ? [env.ANCHOR_RPC] : RPC).map((u) => http(u, { timeout: 15_000 })));
+const pub = (env) => createPublicClient({ chain, transport: via(env) });
 const ABI = [{ type: 'function', name: 'anchor', stateMutability: 'nonpayable', inputs: [{ name: 'id', type: 'uint256' }, { name: 'root', type: 'bytes32' }, { name: 'sigsHash', type: 'bytes32' }, { name: 'keyFp', type: 'bytes32' }], outputs: [] }];
 export const dataOf = (a) => {
   if (!a.sigs_hash) return null;
@@ -42,13 +44,13 @@ async function deploy(env) {
   const db = env.DB;
   const sent = (await db.prepare("SELECT v FROM meta WHERE k = 'anchor_contract_tx'").first())?.v;
   if (sent) {
-    const r = await pub().getTransactionReceipt({ hash: sent }).catch(() => null);
+    const r = await pub(env).getTransactionReceipt({ hash: sent }).catch(() => null);
     if (r?.status === 'success' && r.contractAddress) await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('anchor_contract', ?)").bind(r.contractAddress.toLowerCase()).run();
     else if (r) await db.prepare("DELETE FROM meta WHERE k = 'anchor_contract_tx'").run();
     return;
   }
   const account = privateKeyToAccount(env.ANCHOR_KEY);
-  const tx = await createWalletClient({ account, chain, transport: http(RPC) }).deployContract({ abi: ABI, bytecode: BYTECODE });
+  const tx = await createWalletClient({ account, chain, transport: via(env) }).deployContract({ abi: ABI, bytecode: BYTECODE });
   await db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('anchor_contract_tx', ?)").bind(tx).run();
 }
 
@@ -69,8 +71,9 @@ async function send(env, a) {
   if (!a.sigs_hash) return note(env, a.id, 'Post-quantum key not set yet.');
   if (!env.ANCHOR_KEY) return note(env, a.id, 'Anchor wallet not set yet.');
   const account = privateKeyToAccount(env.ANCHOR_KEY);
+  if (!a.contract && (a.contract = await contractOf(env))) await env.DB.prepare('UPDATE anchors SET contract = ? WHERE id = ?').bind(a.contract, a.id).run(); // made before the contract existed
   try {
-    const wallet = createWalletClient({ account, chain, transport: http(RPC) });
+    const wallet = createWalletClient({ account, chain, transport: via(env) });
     const tx = await wallet.sendTransaction({ to: a.contract ?? account.address, value: 0n, data: dataOf(a) });
     await env.DB.prepare("UPDATE anchors SET status = 'sent', tx_hash = ?, note = NULL WHERE id = ?").bind(tx, a.id).run();
   } catch (e) {
@@ -86,8 +89,8 @@ export async function run(env) {
   // 1. confirm sent anchors
   for (const a of (await db.prepare("SELECT id, tx_hash FROM anchors WHERE status = 'sent'").all()).results) {
     try {
-      const r = await pub().getTransactionReceipt({ hash: a.tx_hash });
-      const b = await pub().getBlock({ blockNumber: r.blockNumber });
+      const r = await pub(env).getTransactionReceipt({ hash: a.tx_hash });
+      const b = await pub(env).getBlock({ blockNumber: r.blockNumber });
       await db.prepare('UPDATE anchors SET status = ?, block = ?, anchored_at = ? WHERE id = ?')
         .bind(r.status === 'success' ? 'confirmed' : 'failed', Number(r.blockNumber), new Date(Number(b.timestamp) * 1000).toISOString(), a.id).run();
     } catch { /* not mined yet */ }
@@ -172,7 +175,7 @@ export async function list(env, json) {
     // Totals over every confirmed anchor, so the latest anchor (which may hold signs only) is not read as the whole record.
     totals: { anchors: t.anchors, seals: t.seals, verdicts: t.verdicts, signs: t.signs, signs_recorded: g.recorded ?? 0, signs_anchored: g.anchored ?? 0, signs_waiting: Math.max(0, (g.recorded ?? 0) - (g.anchored ?? 0)), sign_proof: '/v1/signs/{id}/proof', revealed_seals: s.revealed, true_seals: s.true_n ?? 0, first_seals: s.first_n ?? 0, first_seal_anchor: s.first_anchor, seals_list: '/v1/seals' },
     signer: signer(env), chain: 4663, pq: pq.ready(env),
-    data_format: `0x${TAG} ("PUBSGN2") + root + sha256(sig_ml || sig_slh) + sha256(pk_ml || pk_slh), 32 bytes each`,
+    data_format: `0x${TAG} ("FOREGLOW2") + root + sha256(sig_ml || sig_slh) + sha256(pk_ml || pk_slh), 32 bytes each`,
     tree: 'sha256, sorted pairs, odd node moves up; leaves = seal commits, then sha256(verdict statement), then sha256(sign text, FOREGLOW-SIGN1)',
     contract: await contractOf(env),
     signs_contract: await signsOnchain.contractOf(env),

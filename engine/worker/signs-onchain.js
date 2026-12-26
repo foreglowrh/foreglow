@@ -1,13 +1,14 @@
 // The on-chain sign check. After an anchor is confirmed, the root over its signs alone goes into the SignRoots
 // contract (contracts/SignRoots.sol), so a contract or an agent can check a sign with one call. Off until
 // SIGNS_CONTRACT names the contract, or SIGNS_DEPLOY = "1" lets the Worker deploy it once from the anchor wallet.
-import { createPublicClient, createWalletClient, defineChain, http } from 'viem';
+import { createPublicClient, createWalletClient, defineChain, fallback, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { proofFor } from './merkle.js';
 import { BYTECODE } from '../contracts/signs-bytecode.js';
 
-const RPC = 'https://robinhood.drpc.org';
-const chain = defineChain({ id: 4663, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
+const RPC = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood.drpc.org'];
+const via = (env) => fallback((env.ANCHOR_RPC ? [env.ANCHOR_RPC] : RPC).map((u) => http(u, { timeout: 15_000 })));
+const chain = defineChain({ id: 4663, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: RPC } } });
 export const PER_RUN = 25; // anchors per run; the first runs also store the older ones
 export const ABI = [
   { type: 'function', name: 'store', stateMutability: 'nonpayable', inputs: [{ name: 'anchorIds', type: 'uint256[]' }, { name: 'roots', type: 'bytes32[]' }], outputs: [] },
@@ -50,8 +51,8 @@ export async function run(env, leavesOf, clients) {
   if (!env.ANCHOR_KEY) return null;
   let address = await contractOf(env);
   if (!address && env.SIGNS_DEPLOY !== '1') return null;
-  const pub = clients?.pub ?? createPublicClient({ chain, transport: http(RPC) });
-  const wallet = clients?.wallet ?? createWalletClient({ account: privateKeyToAccount(env.ANCHOR_KEY), chain, transport: http(RPC) });
+  const pub = clients?.pub ?? createPublicClient({ chain, transport: via(env) });
+  const wallet = clients?.wallet ?? createWalletClient({ account: privateKeyToAccount(env.ANCHOR_KEY), chain, transport: via(env) });
   if (!address && !(address = await deploy(env, pub, wallet))) return null;
 
   let upto = Number((await meta(env, 'signs_stored_upto')) ?? 0);

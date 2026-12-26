@@ -39,13 +39,13 @@ contract SignRoots {
     }
 
     /// @notice True only if `text` is, byte for byte, a sign in anchor `anchorId`.
-    /// @param text The sign's PUBLIC-SIGN1 text, from /v1/signs/{id}/proof.
+    /// @param text The sign's FOREGLOW-SIGN1 text, from /v1/signs/{id}/proof.
     /// @param proof Sibling hashes from the sign's leaf up to the root, from the same address.
     /// @dev Takes the text, not its hash: a bare hash could be an inner node of the tree. An inner node is the hash of
     /// 64 bytes, and every sign text is longer, so the length check rules that out.
     function verify(uint256 anchorId, bytes calldata text, bytes32[] calldata proof) external view returns (bool) {
         bytes32 root = signsRoot[anchorId];
-        if (root == 0 || text.length <= 64 || bytes13(text[:13]) != "PUBLIC-SIGN1\n") return false;
+        if (root == 0 || text.length <= 64 || bytes15(text[:15]) != "FOREGLOW-SIGN1\n") return false;
         bytes32 h = sha256(text);
         for (uint256 i; i < proof.length; ++i) {
             bytes32 s = proof[i];

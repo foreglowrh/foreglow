@@ -232,10 +232,13 @@ export async function listings(env) {
 
 /* ---------- On-chain state: S6 contract changes and S2 trading-contract holdings ---------- */
 
+/** True only when the node ran the call and the contract made it fail. A timeout, a rate limit or a node fault is not that. */
+export const brokeInCall = (e) => !!e && !/rate|limit exceeded|too many|timeout|timed out|unavailable|overload|capacity|header not found|missing trie/i.test(e.message ?? '') && (e.code === 3 || /revert|out of gas|gas required exceeds|invalid opcode|stack|return ?data|response.*(large|size)/i.test(e.message ?? ''));
+
 async function rpc(method, params) {
   const r = await fetchRetry(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const body = r.ok ? await r.json().catch(() => null) : null;
-  if (!body || body.error) throw new Error(`rpc ${method} ${body?.error?.message?.slice(0, 80) ?? r.status}`);
+  if (!body || body.error) throw Object.assign(new Error(`rpc ${method} ${body?.error?.message?.slice(0, 80) ?? r.status}`), { contract: brokeInCall(body?.error) });
   return body.result;
 }
 
@@ -253,13 +256,16 @@ export async function multicall(calls, block) {
   return res.map((r) => (r.success && r.returnData.length > 2 ? r.returnData : null));
 }
 
-/** For contracts nobody vouched for: when a batch fails as a whole, it is split until the contract that broke it is alone (null). */
-export async function multicallEach(calls, block, call = multicall) {
+/** For contracts nobody vouched for: when a contract breaks a whole batch, it is split until that contract is alone (null).
+ *  Any other failure is thrown, so the source counts as not read and is tried again. `left` caps the calls of one batch. */
+export async function multicallEach(calls, block, call = multicall, left = { n: 64 }) {
   if (!calls.length) return [];
+  if (left.n-- <= 0) throw new Error('too many split calls');
   try { return await call(calls, block); } catch (e) {
+    if (!e.contract) throw e;
     if (calls.length === 1) return [null];
     const half = calls.length >> 1;
-    return [...(await multicallEach(calls.slice(0, half), block, call)), ...(await multicallEach(calls.slice(half), block, call))];
+    return [...(await multicallEach(calls.slice(0, half), block, call, left)), ...(await multicallEach(calls.slice(half), block, call, left))];
   }
 }
 

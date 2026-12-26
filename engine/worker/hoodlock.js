@@ -40,6 +40,7 @@ const word = (n) => n.toString(16).padStart(64, '0');
 
 /** Whole-token amount with at most 2 decimals, e.g. 1,250,000 or 0.5. */
 export function amount(raw, decimals) {
+  if (decimals == null) return 'an unread amount of'; // the token did not answer decimals()
   const d = 10n ** BigInt(decimals);
   const whole = raw / d;
   const cents = ((raw % d) * 100n) / d;
@@ -56,7 +57,7 @@ export function toSign(log, tokens, at, info = new Map()) {
   if (!t || log.address?.toLowerCase() !== t.contract) return null;
   const addr = `0x${log.topics[t.tokenTopic].slice(-40)}`.toLowerCase();
   const reg = tokens.get(addr);
-  const token = reg ?? info.get(addr) ?? { symbol: '', decimals: 18 };
+  const token = reg ?? info.get(addr) ?? { symbol: '', decimals: null };
   const id = BigInt(log.topics[1]).toString();
   const w = words(log.data);
   const sym = reg ? token.symbol : `${token.symbol || 'token'} (${short(addr)})`;
@@ -153,7 +154,7 @@ export async function run(env, { rpc = client(), budget = BUDGET } = {}) {
   const info = new Map();
   if (others.length) {
     const res = await multicallEach(others.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]), head, rpc.multicall);
-    others.forEach((a, i) => info.set(a, { symbol: symbolOf(res[2 * i]), decimals: res[2 * i + 1] ? Math.min(Number(BigInt(res[2 * i + 1].slice(0, 66))), 36) : 18 }));
+    others.forEach((a, i) => info.set(a, { symbol: symbolOf(res[2 * i]), decimals: res[2 * i + 1] ? Math.min(Number(BigInt(res[2 * i + 1].slice(0, 66))), 36) : null }));
   }
   const stmts = [];
   for (const f of found) {

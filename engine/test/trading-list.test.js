@@ -43,7 +43,7 @@ test('dust sent to the trading contract is not a holding', () => {
 });
 
 test('one hostile contract cannot blind the rest of a batch', async () => {
-  const call = async (l) => { if (l.includes('bad')) throw new Error('out of gas'); return l.map((x) => `ok ${x}`); };
+  const call = async (l) => { if (l.includes('bad')) throw Object.assign(new Error('out of gas'), { contract: true }); return l.map((x) => `ok ${x}`); };
   assert.deepEqual(await multicallEach(['a', 'b', 'bad', 'c', 'd'], 'latest', call), ['ok a', 'ok b', null, 'ok c', 'ok d']);
 });
 
@@ -67,4 +67,15 @@ test('contract check: a missing answer is unknown, never safe', () => {
   const c = checksOf({ is_honeypot: '0', sell_tax: '0.05', hidden_owner: '0' });
   assert.equal(c.honeypot, false); assert.equal(c.sell_tax_pct, 5); assert.equal(c.mintable, null); assert.equal(c.hidden_owner, null); assert.equal(c.holders, null);
   assert.equal(checksOf({ hidden_owner: '0', can_take_back_ownership: '1' }).hidden_owner, true); assert.equal(checksOf(null), null);
+});
+
+test('a node fault is thrown, not read as an empty contract, and splitting is capped', async () => {
+  const { brokeInCall } = await import('../worker/sources.js');
+  assert.equal(brokeInCall({ code: 3, message: 'execution reverted' }), true);
+  assert.equal(brokeInCall({ code: -32000, message: 'out of gas' }), true);
+  for (const e of [null, { code: 429, message: 'rate limit exceeded' }, { code: -32000, message: 'request timed out' }, { code: -32000, message: 'header not found' }, { code: -32603, message: 'internal error' }]) assert.equal(brokeInCall(e), false);
+  await assert.rejects(multicallEach(['a', 'b'], 'latest', async () => { throw new Error('rpc eth_call 429'); }), /429/);
+  let n = 0;
+  await assert.rejects(multicallEach(Array.from({ length: 200 }, (_, i) => i), 'latest', async () => { n++; throw Object.assign(new Error('x'), { contract: true }); }), /too many/);
+  assert.equal(n, 64);
 });
