@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { openD1 } from '../../server/d1.mjs';
 import { addressList, approved, holds, multicallEach, MM } from '../worker/sources.js';
-import { ipKey, forgetIps } from '../worker/ip.js';
+import { ipKey, forgetIps, network } from '../worker/ip.js';
 import { byContract, checksOf } from '../../server/market.mjs';
 
 const A = '0x' + 'a1'.repeat(20), B = '0x' + 'b2'.repeat(20), C = '0x' + 'c3'.repeat(20);
@@ -76,6 +76,23 @@ test('a node fault is thrown, not read as an empty contract, and splitting is ca
   for (const e of [null, { code: 429, message: 'rate limit exceeded' }, { code: -32000, message: 'request timed out' }, { code: -32000, message: 'header not found' }, { code: -32603, message: 'internal error' }]) assert.equal(brokeInCall(e), false);
   await assert.rejects(multicallEach(['a', 'b'], 'latest', async () => { throw new Error('rpc eth_call 429'); }), /429/);
   let n = 0;
-  await assert.rejects(multicallEach(Array.from({ length: 200 }, (_, i) => i), 'latest', async () => { n++; throw Object.assign(new Error('x'), { contract: true }); }), /too many/);
-  assert.equal(n, 64);
+  const all = await multicallEach(Array.from({ length: 400 }, (_, i) => i), 'latest', async () => { n++; throw Object.assign(new Error('x'), { contract: true }); });
+  assert.equal(n, 256); assert.equal(all.length, 400); assert(all.every((x) => x === null));
+});
+
+test('a contract whose own error text looks like a node fault only silences itself', async () => {
+  const call = async (l) => { if (l.includes('bad')) throw Object.assign(new Error('execution reverted: rate limit timeout'), { contract: false }); return l.map((x) => `ok ${x}`); };
+  assert.deepEqual(await multicallEach(['a', 'bad', 'b'], 'latest', call), ['ok a', null, 'ok b']);
+});
+
+test('an IPv6 customer counts as one visitor', () => {
+  assert.equal(network('2001:db8:1:2::5'), network('2001:0db8:0001:0002:ffff:1:2:3')); assert.notEqual(network('2001:db8:1:2::5'), network('2001:db8:1:3::5'));
+  assert.equal(network('::ffff:203.0.113.9'), '203.0.113.9'); assert.equal(network('203.0.113.9'), '203.0.113.9'); assert.equal(network('unknown'), 'unknown'); assert.equal(network('::1'), '0:0:0:0::/64');
+});
+
+test('free accounts cannot use up the places of the others', async () => {
+  const { create } = await import('../worker/watch.js'), db = open(), at = new Date().toISOString();
+  await db.batch(Array.from({ length: 5000 }, (_, i) => db.prepare("INSERT INTO watches (id, url, secret, created_at, ip_hash) VALUES (?, 'https://x', 's', ?, '')").bind(`w${i}`, at)));
+  const go = (watches) => create(new Request('http://x', { method: 'POST', body: JSON.stringify({ url: 'https://hooks.site.com/a' }) }), { DB: db }, (b, s) => ({ b, s }), { account: { id: watches } }, { watches });
+  assert.equal((await go(3)).s, 503); assert.equal((await go(10)).s, 201);
 });

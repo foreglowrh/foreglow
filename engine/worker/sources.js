@@ -257,12 +257,14 @@ export async function multicall(calls, block) {
 }
 
 /** For contracts nobody vouched for: when a contract breaks a whole batch, it is split until that contract is alone (null).
- *  Any other failure is thrown, so the source counts as not read and is tried again. `left` caps the calls of one batch. */
-export async function multicallEach(calls, block, call = multicall, left = { n: 64 }) {
+ *  An error text can be written by the contract itself, so on any other failure the node is asked something harmless:
+ *  when it answers, the batch is at fault and is split too; when it does not, the node is down and the error is thrown.
+ *  `left` caps the calls of one batch; what is still unread after that is null, so nobody can hold the source back. */
+export async function multicallEach(calls, block, call = multicall, left = { n: 256 }) {
   if (!calls.length) return [];
-  if (left.n-- <= 0) throw new Error('too many split calls');
+  if (left.n-- <= 0) return calls.map(() => null);
   try { return await call(calls, block); } catch (e) {
-    if (!e.contract) throw e;
+    if (!e.contract) await call([], block).catch(() => { throw e; });
     if (calls.length === 1) return [null];
     const half = calls.length >> 1;
     return [...(await multicallEach(calls.slice(0, half), block, call, left)), ...(await multicallEach(calls.slice(half), block, call, left))];
@@ -310,7 +312,7 @@ export async function contracts(env) {
   const read = async (list) => {
     const own = list.filter((c) => c.trusted), rest = list.filter((c) => !c.trusted), out = new Map();
     (await multicall(own, block)).forEach((r, i) => out.set(own[i], r));
-    for (let i = 0; i < rest.length; i += 8) await Promise.all(rest.slice(i, i + 8).map(async (c) => out.set(c, (await multicallEach([c], block))[0])));
+    for (let i = 0; i < rest.length; i += 8) await Promise.all(rest.slice(i, i + 8).map(async (c) => out.set(c, await multicallEach([c], block).then((r) => r[0], () => null))));
     return list.map((c) => out.get(c) ?? null);
   };
   const vouched = (t) => t.key.startsWith('hoodeth:');
