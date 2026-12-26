@@ -19,6 +19,8 @@ export function checkSubscription(s) {
   const bad = () => { throw new Error('subscription_invalid'); };
   let u; try { u = new URL(s?.endpoint); } catch { bad(); }
   if (u.protocol !== 'https:' || u.port || u.username || u.password || u.href.length > 1000 || !HOSTS.some((h) => h.test(u.hostname))) bad();
+  // One browser, one spelling: a fragment never reaches the service, and only Windows carries its token in the query.
+  if (u.href.includes('#') || (u.href.includes('?') && !u.hostname.endsWith('.notify.windows.com'))) bad();
   const p = un(s.keys?.p256dh), a = un(s.keys?.auth);
   if (p.length !== 65 || p[0] !== 4 || a.length !== 16) bad();
   try { const e = createECDH('prime256v1'); e.generateKeys(); e.computeSecret(p); } catch { bad(); } // must be a point on the curve
@@ -55,7 +57,7 @@ export async function send(keys, sub, message, subject) {
 
 /* ---------- /v1/push: turn on, test, turn off. No account: the browser keeps a stop code. ---------- */
 const SITE = 'https://foreglow.cloud';
-const MAX_FAILS = 5, MAX_SENDS = 500, SHOW = 4;
+const MAX_FAILS = 100, REFUSED = 20, MAX_SENDS = 500, SHOW = 4;
 export const LIMITS = { per_ip_day: 10, tests_day: 5, total: 5000 };
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 const day = () => new Date().toISOString().slice(0, 10);
@@ -120,7 +122,7 @@ export async function open(req, env, url, json, selectRecent) {
 export async function deliver(env, selectSigns, out = send) {
   const db = env.DB;
   if (!env.PUSH_KEYS) return { browsers: 0, sent: 0 };
-  const rows = (await db.prepare('SELECT * FROM pushes ORDER BY last_sign_id LIMIT ?').bind(LIMITS.total).all()).results;
+  const rows = (await db.prepare('SELECT * FROM pushes ORDER BY fails, last_sign_id LIMIT ?').bind(LIMITS.total).all()).results;
   const reads = new Map(), todo = [];
   for (const a of rows) {
     if (!reads.has(a.last_sign_id)) reads.set(a.last_sign_id, await selectSigns(a.last_sign_id, 200));
@@ -134,7 +136,8 @@ export async function deliver(env, selectSigns, out = send) {
   const one = async ({ a, top, mine }) => {
     const r = await out(env.PUSH_KEYS, JSON.parse(a.sub), notice(mine), SITE).catch(() => ({ ok: false, status: 'failed' }));
     if (r.ok) { sent++; await db.prepare('UPDATE pushes SET last_sign_id = ?, fails = 0 WHERE id = ?').bind(top, a.id).run(); return; }
-    const fails = a.fails + (r.later ? 0 : 1);
+    // Five refusals, or about a day of a service that does not answer, and the row goes. Failing rows wait behind healthy ones.
+    const fails = a.fails + (r.later ? 1 : REFUSED);
     if (r.gone || fails >= MAX_FAILS) await db.prepare('DELETE FROM pushes WHERE id = ?').bind(a.id).run();
     else await db.prepare('UPDATE pushes SET fails = ? WHERE id = ?').bind(fails, a.id).run();
   };

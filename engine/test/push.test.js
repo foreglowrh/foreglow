@@ -38,9 +38,10 @@ test('only real push services and real keys are taken', () => {
   const ok = browser().sub;
   assert.equal(push.checkSubscription(ok).endpoint, ok.endpoint);
   for (const h of ['web.push.apple.com', 'updates.push.services.mozilla.com', 'wns2-par02p.notify.windows.com']) assert.ok(push.checkSubscription(browser(h).sub));
-  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1/x', 'https://evil.com/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.com/x', 'https://fcm.googleapis.com:8443/x', 'https://u:p@fcm.googleapis.com/x', 'https://notpush.apple.com/x', '']) assert.throws(() => push.checkSubscription({ ...ok, endpoint }), { message: 'subscription_invalid' }, endpoint);
+  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1/x', 'https://evil.com/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.com/x', 'https://fcm.googleapis.com:8443/x', 'https://u:p@fcm.googleapis.com/x', 'https://notpush.apple.com/x', `${ok.endpoint}#1`, `${ok.endpoint}#`, `${ok.endpoint}?a=1`, `${ok.endpoint}?`, '']) assert.throws(() => push.checkSubscription({ ...ok, endpoint }), { message: 'subscription_invalid' }, endpoint);
   assert.throws(() => push.checkSubscription({ ...ok, keys: { ...ok.keys, p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString('base64url') } }));
   assert.throws(() => push.checkSubscription({ ...ok, keys: { ...ok.keys, auth: 'AAAA' } }));
+  assert.ok(push.checkSubscription(browser('wns2-par02p.notify.windows.com', '/w/?token=abc').sub));
   assert.throws(() => push.checkSubscription(null));
 });
 
@@ -74,7 +75,7 @@ test('delivery: matches only, no repeats, a dropped browser is deleted, an outag
   let all = [sign(11, { symbol: 'NVDA' })]; const pick = async (after) => all.filter((s) => s.id > after), run = () => push.deliver(w.env, pick);
   await run(); assert.equal(w.got.length, 0); assert.equal(w.rows()[0].last_sign_id, 11);
   all.push(sign(12), sign(13, { kind: 'lock' }), sign(14, { kind: 'listing' }));
-  w.env.status = 503; await run(); assert.equal(w.rows()[0].last_sign_id, 11); assert.equal(w.rows()[0].fails, 0);
+  w.env.status = 503; await run(); assert.equal(w.rows()[0].last_sign_id, 11); assert.equal(w.rows()[0].fails, 1);
   w.env.status = 201; w.got.length = 0; await run(); await run();
   assert.equal(w.got.length, 1); assert.match(b.open(w.got[0].body).title, /^2 new signs: CASHCAT/);
   all.push(sign(15)); w.env.status = 410; await run(); assert.equal(w.rows().length, 0);
