@@ -1,3 +1,5 @@
+<img src=".github/assets/banner.jpg" width="1600" alt="Foreglow. Public records, in order. CASHCAT: pull request Jul 27, registry Jul 28, OFC list Jul 28, in the app Aug 6.">
+
 # Foreglow
 
 Look up a Robinhood Chain token and see its public records in order: BitGo pull request, custody registry, Chainlink feed, trading contract, app listing. Every record links to its proof.
