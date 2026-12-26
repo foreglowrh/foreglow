@@ -40,7 +40,7 @@ The first read of every source takes a few minutes. Copy `.env.example` to `.env
 | Folder | What it does |
 |---|---|
 | `engine/worker` | Reads the sources; signs, seals, accounts, alerts, MCP |
-| `engine/contracts` | Two small Solidity contracts for hourly proofs. Not deployed yet |
+| `engine/contracts` | Two small Solidity contracts for hourly proofs, live on Robinhood Chain |
 | `server` | Runs the engine on Node, adds prices and unlocks, draws share cards |
 | `kit` | Command line and library |
 
