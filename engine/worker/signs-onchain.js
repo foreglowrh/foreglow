@@ -4,6 +4,7 @@
 import { createPublicClient, createWalletClient, defineChain, fallback, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { proofFor } from './merkle.js';
+import { nextNonce, usedNonce } from './nonce.js';
 import { BYTECODE } from '../contracts/signs-bytecode.js';
 
 const RPC = ['https://rpc.mainnet.chain.robinhood.com', 'https://robinhood.drpc.org'];
@@ -70,7 +71,9 @@ export async function run(env, leavesOf, clients) {
   }
   if (upto !== before) await setMeta(env, 'signs_stored_upto', upto);
   if (!ids.length) return { stored: 0, upto };
-  const tx = await wallet.writeContract({ address, abi: ABI, functionName: 'store', args: [ids, roots] });
+  const from = privateKeyToAccount(env.ANCHOR_KEY).address, nonce = pub.getTransactionCount ? await nextNonce(pub, from) : undefined;
+  const tx = await wallet.writeContract({ address, abi: ABI, functionName: 'store', args: [ids, roots], nonce });
+  if (nonce != null) usedNonce(from, nonce);
   return { stored: ids.length, upto, tx };
 }
 

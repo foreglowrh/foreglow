@@ -6,6 +6,7 @@
 // /v1/anchors/{id}, check both signatures against /v1/pq, and compare with the transaction input.
 import { createPublicClient, createWalletClient, defineChain, encodeFunctionData, fallback, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { nextNonce, usedNonce } from './nonce.js';
 import * as pq from './pq.js';
 import { proofFor } from './merkle.js';
 import * as signsOnchain from './signs-onchain.js';
@@ -74,11 +75,14 @@ async function send(env, a) {
   if (!a.contract && (a.contract = await contractOf(env))) await env.DB.prepare('UPDATE anchors SET contract = ? WHERE id = ?').bind(a.contract, a.id).run(); // made before the contract existed
   try {
     const wallet = createWalletClient({ account, chain, transport: via(env) });
-    const tx = await wallet.sendTransaction({ to: a.contract ?? account.address, value: 0n, data: dataOf(a) });
+    const nonce = await nextNonce(pub(env), account.address);
+    const tx = await wallet.sendTransaction({ to: a.contract ?? account.address, value: 0n, data: dataOf(a), nonce });
+    usedNonce(account.address, nonce);
     await env.DB.prepare("UPDATE anchors SET status = 'sent', tx_hash = ?, note = NULL WHERE id = ?").bind(tx, a.id).run();
   } catch (e) {
     const msg = String(e.shortMessage || e.message || e).slice(0, 200);
-    await note(env, a.id, /insufficient funds|exceeds the balance/i.test(msg) ? 'Anchor wallet has no ETH for gas yet.' : msg);
+    console.error(`anchor ${a.id}:`, msg);
+    await note(env, a.id, /insufficient funds|exceeds the balance/i.test(msg) ? 'Anchor wallet has no ETH for gas yet.' : 'Not sent yet, tried again within 15 minutes.');
   }
 }
 
