@@ -14,6 +14,7 @@ import { multicall, multicallEach } from './sources.js';
 const RPC = 'https://robinhood.drpc.org';
 const PROOF = 'https://hoodlock.tech/proof';
 const BUDGET = 300; // archive reads per poll for dating records; a backfill spreads over polls
+const NAMES_MS = 45_000; // longest time spent on reading outside tokens one by one; the rest keep their address only
 const MAX_IDS = 400; // ids considered per type per poll
 const sel = (sig) => keccak256(toHex(sig)).slice(0, 10);
 const topic = (sig) => keccak256(toHex(sig));
@@ -123,7 +124,7 @@ export function client(fetcher = fetch) {
 // State in meta 'hoodlock:all': per type the next id to date and the block the last dated id was created in.
 // Every record is read, for any token. Dating costs reads of archive state, so a poll spends at most BUDGET of them
 // and the rest wait for the next poll; INSERT OR IGNORE keeps each record once.
-export async function run(env, { rpc = client(), budget = BUDGET } = {}) {
+export async function run(env, { rpc = client(), budget = BUDGET, now = Date.now } = {}) {
   const db = env.DB;
   const state = JSON.parse((await db.prepare("SELECT v FROM meta WHERE k = 'hoodlock:all'").first())?.v ?? '{}');
   const tokens = new Map((await db.prepare('SELECT key, symbol, lower(address) AS address, decimals FROM tokens').all()).results.map((t) => [t.address, t]));
@@ -156,8 +157,8 @@ export async function run(env, { rpc = client(), budget = BUDGET } = {}) {
   if (others.length) {
     const ask = (l) => l.flatMap((a) => [{ to: a, data: SYMBOL }, { to: a, data: DECIMALS }]);
     const res = await rpc.multicall(ask(others), head).catch(async () => {
-      const each = [];
-      for (let i = 0; i < others.length; i += 8) each.push(...await Promise.all(others.slice(i, i + 8).map((a) => multicallEach(ask([a]), head, rpc.multicall, { n: 3 }))));
+      const each = [], end = now() + NAMES_MS;
+      for (let i = 0; i < others.length; i += 8) each.push(...await Promise.all(others.slice(i, i + 8).map((a) => (now() > end ? [null, null] : multicallEach(ask([a]), head, rpc.multicall, { n: 3 })))));
       return each.flat();
     });
     others.forEach((a, i) => info.set(a, { symbol: symbolOf(res[2 * i]), decimals: res[2 * i + 1] ? Math.min(Number(BigInt(res[2 * i + 1].slice(0, 66))), 36) : null }));

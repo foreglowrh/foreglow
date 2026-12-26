@@ -91,6 +91,10 @@ test('run: every record becomes a sign; registry tokens keep their key, others t
   meta = null; rows.length = 0;
   assert.equal((await run({ DB }, { rpc: { ...rpc, multicall: broken } })).signs, 2);
   assert.match(rows[0][6], /an unread amount of/); assert.match(rows[1][6], /2 GME locked/);
+  // Time is up: no more calls for the rest, and the records are still kept.
+  meta = null; rows.length = 0; let calls = 0, clock = 0;
+  assert.equal((await run({ DB }, { now: () => (clock += 60_000), rpc: { ...rpc, multicall: async () => { calls++; throw new Error('slow'); } } })).signs, 2);
+  assert.equal(calls, 1); assert.match(rows[0][6], /an unread amount of/);
   // The node itself is down: nothing is written, the next poll tries again.
   meta = null; rows.length = 0;
   await assert.rejects(run({ DB }, { rpc: { ...rpc, multicall: async () => { throw new Error('rpc 503'); } } }), /503/);

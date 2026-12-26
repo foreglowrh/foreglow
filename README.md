@@ -44,9 +44,18 @@ The first read of every source takes a few minutes. Copy `.env.example` to `.env
 | `server` | Runs the engine on Node, adds prices and unlocks, draws share cards |
 | `kit` | Command line and library |
 
+## Contracts on Robinhood Chain (chain id 4663)
+
+| Contract | Address | What it does |
+|---|---|---|
+| [SignAnchors](engine/contracts/SignAnchors.sol) | [`0x9C447206A6284164209Fb1e626730553F9169299`](https://repo.sourcify.dev/4663/0x9C447206A6284164209Fb1e626730553F9169299) | Logs one event per anchor. No owner. |
+| [SignRoots](engine/contracts/SignRoots.sol) | [`0x3d1700893Cd185738483F9961A3e6693f5505bf8`](https://repo.sourcify.dev/4663/0x3d1700893Cd185738483F9961A3e6693f5505bf8) | Keeps one root per anchor and checks a sign's text against it. Only the anchor wallet stores roots, and a stored root cannot change. |
+
+Neither contract can be upgraded or holds funds. Both sources are verified on Sourcify. They have not been audited by an outside firm.
+
 ## What is not switched on yet
 
-Private questions on the server's own key, Telegram alerts, on-chain anchors, paid calls and holder levels. The [roadmap](https://foreglow.cloud/roadmap) says what runs today.
+Private questions on the server's own key, paid calls and holder levels. The [roadmap](https://foreglow.cloud/roadmap) says what runs today.
 
 ## Licence
 
